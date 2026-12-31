@@ -10,6 +10,7 @@ const { execFile } = require('child_process');
 const { ActionError } = require('./dashboard-actions.cjs');
 const { PRIMARY_PROFILE } = require('./profiles.cjs');
 const { TICKET, ticketTagsHtml } = require('./dashboard-jira.cjs');
+const { esc } = require('./dashboard-html.cjs');
 
 const DEFAULT_FILE = path.join(os.homedir(), '.local/state/mr-review-autoloop/pending.json');
 const VERDICTS = new Set(['BLOCK_MERGE', 'REQUEST_CHANGES', 'APPROVE_WITH_NITS', 'APPROVE']);
@@ -22,7 +23,6 @@ const DECIDE_TIMEOUT_MS = 30000;
 // decide.py needs no secret; the user-bus variables let it trigger an immediate poll tick.
 const DECIDE_ENV = ['HOME', 'PATH', 'LANG', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'];
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const reviewsFile = (env = process.env) => env.COORDINATOR_DASHBOARD_REVIEWS_FILE || DEFAULT_FILE;
 

@@ -123,7 +123,7 @@ describe('the page', () => {
   });
 
   test('the sidebar characters do not restyle the small buttons on the board cards', () => {
-    assert.match(env.page, /class="mini"[^>]*data-peek|data-peek[^>]*class="mini"|class="mini" type="button"/);
+    assert.match(env.page, /<button class="mini" data-peek="map-pins" type="button">/);
     assert.doesNotMatch(env.page, /\.mini\{[^}]*zoom/);
     assert.doesNotMatch(env.page.match(/<nav class="side"[^]*?<\/nav>/)[0], /class="mini"/);
   });
@@ -185,5 +185,4 @@ test('one click opens the agent in the terminal: its live tab, or a resumed sess
   assert.equal(terminalLinkHtml(live, 'mini2'), '<a class="mini2 desktop-only" href="tmuxjump://my%20work/7">Open in terminal</a>');
   assert.equal(terminalLinkHtml({ ...live, win: '-' }, 'btn'), '<a class="btn desktop-only" href="tmuxjump://resume/x">Resume in terminal</a>');
   assert.equal(terminalLinkHtml({ ...live, win: '-', resume: {} }, 'btn'), '');
-  assert.match(env.page, /terminalLinkHtml\(a, 'mini2'\)/);
 });

@@ -24,7 +24,8 @@ const readLedger = (stateDir) => {
   if (!fs.existsSync(tasksDir)) return [];
   return fs.readdirSync(tasksDir).flatMap((id) => {
     try {
-      return [JSON.parse(fs.readFileSync(path.join(tasksDir, id, 'meta.json'), 'utf8'))];
+      const meta = JSON.parse(fs.readFileSync(path.join(tasksDir, id, 'meta.json'), 'utf8'));
+      return meta && typeof meta === 'object' ? [meta] : [];
     } catch {
       return [];
     }

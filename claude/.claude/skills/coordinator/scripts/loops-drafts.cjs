@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { ActionError } = require('./dashboard-actions.cjs');
 const { PRIMARY_PROFILE } = require('./profiles.cjs');
+const { esc } = require('./dashboard-html.cjs');
 
 const DRAFT_ID = /^[A-Z0-9]{6,15}-\d{9,11}\.\d{6}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -19,7 +20,6 @@ const JIRA_ACTIONS = new Set(['none', 'create', 'comment']);
 const TICKET = /^TWISM-\d{1,7}$/;
 const SLACK_LINK = /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\/[A-Z0-9]+\/p\d+(\?[\w=&.-]*)?$/;
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const str = (v, max = SHORT_MAX) => (typeof v === 'string' ? v.slice(0, max) : '');
 
 const sanitize = (raw) => {

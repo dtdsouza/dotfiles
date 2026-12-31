@@ -9,10 +9,10 @@ const TAP_TARGET_PX = 44;
 const BANNER_PX = 44;
 
 const { JIRA_BOARD_URL } = require('./dashboard-jira.cjs');
+const { esc } = require('./dashboard-html.cjs');
 
 const jiraBoardLinkHtml = `<a class="btn quiet" href="${JIRA_BOARD_URL}" target="_blank" rel="noopener noreferrer">My Jira board</a>`;
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const actionsCss = `.btn.quiet{border-color:var(--line)}.btn.quiet:hover{border-color:var(--edge);box-shadow:none}
 .btn[disabled],.mini[disabled]{opacity:.5;cursor:wait}

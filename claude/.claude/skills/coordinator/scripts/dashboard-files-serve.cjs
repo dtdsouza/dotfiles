@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { resolveViewable } = require('./dashboard-files-policy.cjs');
+const { esc } = require('./dashboard-html.cjs');
 
 const VIEW_PREFIX = '/v/';
 const TOKEN_TTL_SECONDS = 3600;
@@ -15,7 +16,6 @@ const TOKEN_PATTERN = /^(\d{1,12})\.(\d{1,3})\.([A-Za-z0-9_-]{43})$/;
 const FONT_SOURCES = 'https://fonts.gstatic.com https://cdn.fontshare.com https://api.fontshare.com';
 const STYLE_SOURCES = 'https://fonts.googleapis.com https://api.fontshare.com';
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 // A per-process secret: restarting the server revokes every link it handed out.
 const createSigner = ({ secret = crypto.randomBytes(32), now = Date.now, ttlSeconds = TOKEN_TTL_SECONDS } = {}) => {

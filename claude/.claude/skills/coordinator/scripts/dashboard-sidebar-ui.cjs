@@ -9,6 +9,7 @@ const { byRecency, groupTasks, subgroupsOf } = require('./groups.cjs');
 const { reviewCardId } = require('./dashboard-reviews.cjs');
 const { draftCardId } = require('./loops-drafts.cjs');
 const { themeButtonHtml } = require('./dashboard-theme.cjs');
+const { esc } = require('./dashboard-html.cjs');
 
 const SIDE_MIN = 220;
 const SIDE_MAX = 560;
@@ -17,7 +18,6 @@ const SINGLES = { id: 'singles', label: 'Single tickets' };
 const STATUS_LABEL = { working: 'working', review: 'needs you', blocked: 'blocked', done: 'done' };
 const RANK = { review: 0, blocked: 1, working: 2, done: 3 };
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const nameOf = (a) => String(a.tab || a.id).replace(/-(review|blocked|done)$/, '');
 const badge = (n) => (n ? `<b class="nb">${n}</b>` : '');
 const mark = (g) => `<i class="gm"${Number.isInteger(g.color) ? ` style="--h:${g.color}"` : ''}></i>`;
@@ -61,7 +61,7 @@ const foldSingles = (items) => {
   return items.map((a) => (a.groupSource === 'ticket' && size(a.groupId) === 1 ? { ...a, groupId: SINGLES.id, groupLabel: SINGLES.label } : a));
 };
 
-const sidebarListHtml = ({ items, profiles, reviews = [], drafts = [] }) => {
+const sidebarListHtml = ({ items, profiles, reviews = [], drafts = [], warnings = [] }) => {
   const folded = foldSingles(items);
   const groups = groupTasks(folded);
   const isOpen = (g) => g.counts.review + g.counts.blocked + g.counts.working > 0;
@@ -70,7 +70,8 @@ const sidebarListHtml = ({ items, profiles, reviews = [], drafts = [] }) => {
     ...reviews.map((r) => waitingRow(reviewCardId(r), r.ref, r.title || 'MR review')),
     ...drafts.map(({ loop, draft }) => waitingRow(draftCardId(loop, draft), draft.title || 'Draft', 'Draft reply to approve')),
   ];
-  return `<div class="ssec">Coordinators</div>${profiles.map(coordinatorRow).join('')}`
+  return (warnings.length ? `<p class="swarn" role="note">${esc(warnings.join(' · '))}</p>` : '')
+    + `<div class="ssec">Coordinators</div>${profiles.map(coordinatorRow).join('')}`
     + (waiting.length ? `<div class="ssec">Waiting for your decision ${badge(waiting.length)}</div>${waiting.join('')}` : '')
     + `<div class="ssec">Groups</div>${groups.filter(isOpen).map((g) => groupHtml(g, folded)).join('') || '<p class="snone">No agent is running.</p>'}`
     + (finished.length ? `<details class="fin" data-group=":finished"><summary>Finished groups <small>${finished.length}</small></summary>${finished.map((g) => groupHtml(g, folded)).join('')}</details>` : '')
@@ -101,7 +102,7 @@ const sidebarCss = `
 .ssearch{padding:0 4px 8px}.ssearch input{width:100%;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg);font:13px var(--body);padding:8px 12px;outline:0}.ssearch input:focus{border-color:var(--blue-glow)}
 .snav{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:4px}.side .ri{min-height:36px;gap:9px;padding:0 9px;border-radius:10px}.side .ri .ldot{left:24px;top:7px}
 .sscroll{flex:1;min-height:0;overflow-y:auto;padding-bottom:20px}
-.ssec{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--muted);padding:14px 10px 5px}.snone{color:var(--muted);font-size:13px;padding:6px 10px}
+.ssec{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:var(--muted);padding:14px 10px 5px}.swarn{margin:6px 4px 0;padding:7px 10px;border:1px solid var(--line);border-radius:10px;font-size:12px;color:var(--amber);overflow-wrap:anywhere}.snone{color:var(--muted);font-size:13px;padding:6px 10px}
 .arow{display:flex;align-items:center;gap:9px;width:100%;min-height:36px;padding:4px 9px;border:0;border-radius:10px;background:none;color:var(--text);font:13.5px/1.35 var(--body);text-align:left;text-decoration:none;cursor:pointer}
 .arow:hover,.grp>summary:hover{background:var(--soft)}.arow.on{background:var(--green-12)}.arow:focus-visible,.side summary:focus-visible{outline:2px solid var(--blue-glow);outline-offset:-2px}
 .arow small,.side summary small{color:var(--muted);font-size:12px;flex:none}.at{flex:1;min-width:0}.an,.ag{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.an{color:var(--fg)}.s-done-row .an{color:var(--muted)}.ag{display:none;font-size:12px;color:var(--muted)}

@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { faviconLink } = require('./favicon.cjs');
+const { KIND_LABELS, esc } = require('./dashboard-html.cjs');
 const { captureAll } = require('./pane-captures.cjs');
 const { ADOPT_HINT, listPanes, matchTaskTabs, sessionProfilesOf } = require('./task-tabs.cjs');
 const ui = require('./dashboard-actions-ui.cjs');
@@ -26,7 +27,6 @@ const PAGE_LIB = fs.readFileSync(path.join(__dirname, 'dashboard-page-lib.js'), 
 const PAGE_RELOAD_SECONDS = 300;
 const STALE_ON_FOCUS_SECONDS = 60;
 const DEFAULT_PORT = 47317;
-// tmux replaces control characters such as \x1f with '_' in -F output, hence the printable '|' separator (name last).
 const ARCHIVE_WINDOW_DAYS = 30;
 const RECENT_SECONDS = 86400;
 const SNAPSHOT_LINES = 30;
@@ -40,7 +40,6 @@ const AGENTCTL_PATH = path.join(__dirname, 'agentctl.sh');
 const MODEL_FAMILIES = ['opus', 'sonnet', 'fable', 'haiku', 'gpt'];
 const SUFFIX_STATUS = { review: 'review', blocked: 'blocked', done: 'done' };
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const readText = (file) => {
   try {
     return fs.readFileSync(file, 'utf8');
@@ -49,19 +48,24 @@ const readText = (file) => {
   }
 };
 
-const readTasks = (stateDir) => {
+// unreadable counts the tasks whose record is there but broken; a folder without one is being created.
+const readTaskRecords = (stateDir) => {
   const tasksDir = path.join(stateDir, 'tasks');
-  if (!fs.existsSync(tasksDir)) return [];
-  return fs.readdirSync(tasksDir).flatMap((id) => {
+  if (!fs.existsSync(tasksDir)) return { tasks: [], unreadable: 0 };
+  const ids = fs.readdirSync(tasksDir).filter((id) => fs.existsSync(path.join(tasksDir, id, 'meta.json')));
+  const tasks = ids.flatMap((id) => {
     const dir = path.join(tasksDir, id);
     try {
       const meta = JSON.parse(readText(path.join(dir, 'meta.json')));
+      if (!meta || typeof meta !== 'object') return [];
       return [{ meta, phase: readText(path.join(dir, 'phase')).trim(), notes: parseNotes(readText(path.join(dir, 'notes.md'))), goal: parseGoal(readText(path.join(dir, 'brief.md'))) }];
     } catch {
       return [];
     }
   });
+  return { tasks, unreadable: ids.length - tasks.length };
 };
+const readTasks = (stateDir) => readTaskRecords(stateDir).tasks;
 
 const readNotes = (stateDir, id) => parseNotes(readText(path.join(stateDir, 'tasks', id, 'notes.md')));
 
@@ -400,10 +404,10 @@ const GENERATED_MS = ${Date.now()};
 const STALE_MS = ${STALE_ON_FOCUS_SECONDS * 1000};
 const LABEL = { working: 'working', review: 'needs you', blocked: 'blocked', done: 'done' };
 const JIRA_BROWSE = ${JSON.stringify(JIRA_BROWSE)};
-const esc = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const esc = ${esc};
 const snapshotLine = (l) => l.trimStart().startsWith('❯') ? '<span class="ghost">' + esc(l) + '  ← prompt line: may be a ghost suggestion</span>' : esc(l);
 const drawer = document.querySelector('.drawer');
-const KIND_LABEL = { html: 'HTML', video: 'Video', pdf: 'PDF', image: 'Image', svg: 'Image', text: 'Text' };
+const KIND_LABEL = ${JSON.stringify(KIND_LABELS)};
 const fileRowHtml = (f) => '<div class="frow"><div class="top"><span class="tag">' + esc(KIND_LABEL[f.kind] || f.kind) + '</span><a class="flink" href="' + esc(f.href) + '" target="_blank" rel="noopener noreferrer">' + esc(f.name) + '</a><span class="age">' + esc(f.age) + '</span></div><div class="where">' + esc(f.dir) + '</div></div>';
 const terminalLinkHtml = (a, look) => {
   const live = a.win !== '-';
@@ -591,11 +595,11 @@ if (location.hash && !document.body.classList.contains('served')) openDrawer(dec
 
 // The parts /api/board sends again: the sidebar list, the board and the tasks that can still change.
 // A live tab's activity time moves all the time, so it travels apart from them, in `times`.
-const boardParts = (items, { served, profiles = [], reviews = [], drafts = [] }) => {
+const boardParts = (items, { served, profiles = [], reviews = [], drafts = [], warnings = [] }) => {
   const isLive = (a) => a.win !== '-';
   const changing = items.filter((a) => isLive(a) || Date.now() / 1000 - a.updated < RECENT_SECONDS);
   return {
-    sidebar: sidebarListHtml({ items, profiles: profiles.length ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], reviews, drafts }),
+    sidebar: sidebarListHtml({ items, profiles: profiles.length ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], reviews, drafts, warnings }),
     board: profiles.length > 1 ? lanesHtml(items, profiles, served, reviews, drafts) : boardHtml(items, served, '', reviews, drafts),
     items: clientItems(changing.map(({ updated, ...a }) => (isLive(a) ? a : { ...a, updated })), served),
     keys: items.map((a) => a.key),
@@ -668,7 +672,7 @@ const writePage = (stateDir, out, options = {}) => {
   }
 };
 
-module.exports = { DEFAULT_PORT, css, parseGoal, readNotes, readTasks, buildItem, collectItems, collectProfileItems, boardParts, partVersions, withVersions, changedParts, render, writePage };
+module.exports = { DEFAULT_PORT, css, parseGoal, readNotes, readTaskRecords, buildItem, collectItems, collectProfileItems, boardParts, partVersions, withVersions, changedParts, render, writePage };
 
 if (require.main === module) {
   const [stateDir, out] = process.argv.slice(2);

@@ -1,7 +1,7 @@
 'use strict';
 
 // The served pages' navigation: the sidebar's links and loops, and a bottom tab bar on the phone. The file:// copy keeps the plain topbar.
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const { esc, loopSwitchHtml } = require('./dashboard-html.cjs');
 
 const svg = (paths) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 const ICONS = {
@@ -15,9 +15,6 @@ const ICONS = {
 };
 ICONS.board = svg('<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="10" rx="1.5"/><rect x="17" y="4" width="4" height="13" rx="1.5"/>');
 const iconOf = (name) => ICONS[name] || ICONS.loop;
-
-const loopSwitchHtml = (l) =>
-  `<button class="lswitch" type="button" role="switch" aria-checked="false" aria-label="${esc(l.name)}" data-loop-switch="${esc(l.id)}" disabled></button>`;
 
 const loopLinksHtml = (loops) =>
   loops

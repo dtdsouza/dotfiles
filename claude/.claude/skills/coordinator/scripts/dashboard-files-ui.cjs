@@ -8,15 +8,14 @@ const { findNoteRefs, resolveCandidate, collectMentions, createAttribution } = r
 const { viewHref } = require('./dashboard-files-serve.cjs');
 const { fileProfileOf, scopePolicy } = require('./dashboard-files-policy.cjs');
 const { taskKey } = require('./profiles.cjs');
+const { KIND_LABELS, esc } = require('./dashboard-html.cjs');
 
 const FILES_PAGE_LIMIT = 300;
 const DRAWER_FILES_LIMIT = 20;
 const FILES_FRESH_MS = 60 * 1000;
 const FILES_PRELOAD_MS = 800;
 const CLIENT = fs.readFileSync(path.join(__dirname, 'dashboard-files-client.js'), 'utf8');
-const KIND_LABELS = { html: 'HTML', video: 'Video', pdf: 'PDF', image: 'Image', svg: 'Image', text: 'Text' };
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const ago = (ms) => {
   const s = Math.max(0, Math.floor((Date.now() - ms) / 1000));

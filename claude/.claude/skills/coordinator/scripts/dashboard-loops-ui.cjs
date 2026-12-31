@@ -3,6 +3,8 @@
 // Client side of the Loops area: the loop list, a loop's page (status, schedule, caps, runs,
 // controls, settings) and the triage draft panel. Every value from the server goes through esc().
 // Uses esc, toast, act, getJson, armed, drawer, showDrawer, fillDrawer and closeDrawer from the scripts it is appended to.
+const { loopSwitchHtml } = require('./dashboard-html.cjs');
+
 const LOOPS_POLL_MS = 60000;
 const LOOP_PAGE_POLL_MS = 15000;
 const BUDGET_WARN = 0.75;
@@ -105,7 +107,7 @@ const modeHtml = (mode) => (mode ? '<span class="mode m-' + esc(mode) + '">' + (
 function verbButton(loopId, verb) {
   return '<button class="mini' + (verb === 'kill' ? ' kill' : '') + ((verb === 'disable-timer' || verb === 'enable-timer') ? ' desktop-only' : '') + '" type="button" data-loop-verb="' + esc(verb) + '" data-loop="' + esc(loopId) + '">' + esc(VERB_LABEL[verb]) + '</button>';
 }
-const switchHtml = (l) => '<button class="lswitch" type="button" role="switch" aria-checked="false" aria-label="' + esc(l.name) + '" data-loop-switch="' + esc(l.id) + '" disabled></button>';
+const switchHtml = ${loopSwitchHtml};
 function renderLoopList() {
   const el = view();
   el.innerHTML = '<div class="lvhead"><h2>My loops</h2></div><div class="lvdesc">Background loops on systemd timers. Turning one on checks its weekly budget.</div>'
@@ -148,7 +150,7 @@ function loopPageHtml(d) {
   const runs = st && st.recent.length ? '<div class="runs">' + st.recent.slice(0, 20).map((r) => '<div class="' + esc(r.level) + '"><time>' + esc(hhmm(r.at)) + '</time><span>' + esc(r.text) + '</span></div>').join('') + '</div>' : '<div class="hint">No runs logged yet.</div>';
   const errors = st && st.errors.length ? '<div class="runs">' + st.errors.map((r) => '<div class="error"><time>' + esc(hhmm(r.at)) + '</time><span>' + esc(r.text) + '</span></div>').join('') + '</div>' : '<div class="hint">No errors in the last 24 h.</div>';
   const settings = L.settings ? '<div class="lvbox wide"><h5>Settings</h5>' + L.settings.keys.filter((k) => !k.badge).map((k) => settingInput(L.id, k, st ? st.settings[k.key] : null)).join('') + '<div class="hint">Saved to ' + esc(L.settings.file) + '. ' + esc(L.settings.note || '') + ' The previous file is kept in its .history folder and every change is in the audit log.</div></div>' : '';
-  const waiting = L.drafts ? (d.drafts ? '<div class="hint">' + d.drafts + ' draft' + (d.drafts === 1 ? '' : 's') + ' wait in Needs you on the Agents page.</div>' : '<div class="hint">No drafts waiting.</div>') : (st && st.pending ? '<div class="hint">' + st.pending + ' waiting: they show as cards in Needs you.</div>' : '<div class="hint">Nothing waiting. Decisions show as cards in Needs you.</div>');
+  const waiting = L.drafts ? (d.drafts ? '<div class="hint">' + d.drafts + ' draft' + (d.drafts === 1 ? '' : 's') + ' wait in Needs you on the Board.</div>' : '<div class="hint">No drafts waiting.</div>') : (st && st.pending ? '<div class="hint">' + st.pending + ' waiting: they show as cards in Needs you.</div>' : '<div class="hint">Nothing waiting. Decisions show as cards in Needs you.</div>');
   return '<a class="back" href="#loops">\u2039 Loops</a><div class="lvhead"><h2>' + esc(L.name) + '</h2>' + switchHtml(L) + dotHtml(d.dot) + (L.risk ? '<span class="tag">' + esc(L.risk) + '</span>' : '') + '<span class="tag">systemd timer</span>' + modeHtml(st && badge ? st.settings[badge.key] : '') + '</div>'
     + '<div class="lvdesc">' + esc(L.description) + (st ? ' \\u00b7 ' + esc(st.summary) : '') + '</div>'
     + (d.adapter.ok ? '' : '<div class="askbox blocked">status failed: ' + esc(d.adapter.error) + '</div>')

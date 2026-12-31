@@ -2,6 +2,7 @@
 
 // Jira ticket tags on Twism task cards, and the link to the user's in-progress board.
 const { PRIMARY_PROFILE } = require('./profiles.cjs');
+const { esc } = require('./dashboard-html.cjs');
 
 const JIRA_BROWSE = 'https://twism.atlassian.net/browse/';
 const JIRA_BOARD_URL = 'https://twism.atlassian.net/jira/software/c/projects/TWISM/boards/228';
@@ -12,7 +13,6 @@ const ID_PREFIX = /^(\d{4,6})-/;
 const DATE_PREFIX = /^(19|20)\d{2}-\d{2}(-|$)/;
 const BRANCH_TICKET = /TWISM-(\d{1,6})/i;
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const ticketHref = (key) => (TICKET.test(String(key)) ? `${JIRA_BROWSE}${key}` : '');
 
