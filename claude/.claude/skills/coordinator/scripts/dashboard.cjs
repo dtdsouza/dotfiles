@@ -392,10 +392,11 @@ const lanesHtml = (items, profiles, served, reviews = [], drafts = []) => {
     .join('');
 };
 
-const clientItems = (items) => Object.fromEntries(items.map((a) => [a.key, { ...a, resume: { command: resumeCommand(a), href: resumeHref(a) } }]));
+// Only the file:// copy carries terminal text; the served page reads it live, one pane at a time.
+const clientItems = (items, served) => Object.fromEntries(items.map(({ snapshot, ...a }) => [a.key, { ...a, ...(served ? {} : { snapshot }), resume: { command: resumeCommand(a), href: resumeHref(a) } }]));
 
-const clientScript = (items, generatedAt, profiles = []) => `
-const ITEMS = ${JSON.stringify(clientItems(items)).replace(/</g, '\\u003c')};
+const clientScript = (items, generatedAt, profiles = [], served = null) => `
+const ITEMS = ${JSON.stringify(clientItems(items, served)).replace(/</g, '\\u003c')};
 const PROFILES = ${JSON.stringify(profiles.map((p, index) => ({ name: p.name, label: p.label, tone: Math.min(index, 1) }))).replace(/</g, '\\u003c')};
 const GENERATED_AT = ${JSON.stringify(generatedAt)};
 const GENERATED_MS = ${Date.now()};
@@ -431,7 +432,7 @@ function openDrawer(id) {
       <span>Phase</span><span>\${esc(a.phase || '-')}</span><span>Since</span><span>\${esc(a.since)}</span>
       <span>Last active</span><span>\${a.activity ? (a.activity === 'now' ? 'now' : esc(a.activity) + ' ago') : a.closedAgo ? 'archived ' + esc(a.closedAgo) + ' ago, tab closed' : 'tab closed'}</span></div>
     <h5>Ledger notes</h5><div class="tl">\${a.notes.length ? a.notes.slice().reverse().map(([t, n]) => '<div><b>' + esc(t) + '</b>' + (a.notesHtml ? n : esc(n)) + '</div>').join('') : '<div>no notes yet</div>'}</div>
-    \${a.snapshot.length && !livePane && !window.openChat ? '<h5>Pane snapshot \\u00b7 ' + esc(GENERATED_AT) + '</h5><pre>' + a.snapshot.map(snapshotLine).join('\\n') + '</pre><div class="hint">Last lines of tmux capture-pane. A \\u276f line may be Claude\\'s grey suggestion, not text the worker typed.</div>' : ''}
+    \${(a.snapshot || []).length ? '<h5>Pane snapshot \\u00b7 ' + esc(GENERATED_AT) + '</h5><pre>' + a.snapshot.map(snapshotLine).join('\\n') + '</pre><div class="hint">Last lines of tmux capture-pane. A \\u276f line may be Claude\\'s grey suggestion, not text the worker typed.</div>' : ''}
     \${jump ? '<div class="cmd desktop-only"><code>' + esc(jump) + '</code><button class="btn" data-copy="' + esc(jump) + '">Copy</button>' + terminalLinkHtml(a, 'btn') + '</div>' : ''}\`;
   document.body.classList.add('open');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
@@ -546,7 +547,7 @@ if (location.hash && !document.body.classList.contains('served')) openDrawer(dec
 const boardParts = (items, { served, profiles = [], reviews = [], drafts = [] }) => ({
   sidebar: sidebarListHtml({ items, profiles, reviews, drafts }),
   board: profiles.length > 1 ? lanesHtml(items, profiles, served, reviews, drafts) : boardHtml(items, served, '', reviews, drafts),
-  items: clientItems(items.filter((a) => a.win !== '-' || Date.now() / 1000 - a.updated < RECENT_SECONDS)),
+  items: clientItems(items.filter((a) => a.win !== '-' || Date.now() / 1000 - a.updated < RECENT_SECONDS), served),
   needsYou: needsYouCount(items, reviews, drafts),
 });
 const needsYouCount = (items, reviews, drafts) => items.filter((a) => a.status === 'review' || a.status === 'blocked').length + reviews.length + drafts.length;
@@ -587,7 +588,7 @@ ${shell ? `<div class="shell">${sidebarHtml({ list: sideList, navHtml: sideNavHt
 ${spriteDefsHtml(shell ? Object.keys(SPRITES) : items.map((a) => spriteKind({ status: a.status, live: a.win !== '-' })))}
 ${shell ? `<div class="boardbody">${board}</div></div><section class="loopview" hidden></section>${served.files ? filesViewHtml(profiles) : ''}</div></div>${tabBarHtml({ loops, files: Boolean(served.files) })}` : board}
 <div class="scrim"></div><aside class="drawer"></aside>${served ? '<div class="toast" role="status" aria-live="polite"></div>' : ''}
-<script${nonce}>${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }])}${themeScript}${served ? ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
+<script${nonce}>${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
 };
 
 const writePage = (stateDir, out, options = {}) => {
@@ -595,7 +596,7 @@ const writePage = (stateDir, out, options = {}) => {
   const profiles = loadProfiles({ primaryStateDir: stateDir });
   fs.mkdirSync(path.dirname(out), { recursive: true });
   try {
-    fs.writeFileSync(tmpFile, render(collectProfileItems(profiles), { reviews: readReviews(), ...options, profiles }));
+    fs.writeFileSync(tmpFile, render(collectProfileItems(profiles), { reviews: readReviews(), ...options, profiles }), { mode: 0o600 });
     fs.renameSync(tmpFile, out);
   } catch (err) {
     fs.rmSync(tmpFile, { force: true });

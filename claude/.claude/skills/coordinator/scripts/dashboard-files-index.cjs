@@ -82,10 +82,18 @@ const PATH_CHARS = "[^\\s`\"'<>()\\[\\]|]+";
 const NOTE_PATH_PATTERN = new RegExp(`file://(/${PATH_CHARS})|(?<![\\w.~/-])(~?/${PATH_CHARS})|(?<![\\w.-])(\\.claude/${PATH_CHARS})`, 'g');
 const TRAILING_PUNCTUATION = /[.,;:!?]+$/;
 
+const MAX_BRACE_NAMES = 50;
+const BRACE_LIST = /\{([^{}/]*,[^{}/]*)\}/;
+// Every list multiplies the names, so one short note could name millions; past the limit it links nothing.
 const expandNoteBraces = (text) => {
-  const group = text.match(/\{([^{}/]*,[^{}/]*)\}/);
-  if (!group) return [text];
-  return group[1].split(',').flatMap((alt) => expandNoteBraces(text.slice(0, group.index) + alt + text.slice(group.index + group[0].length)));
+  let names = [text];
+  while (names.length <= MAX_BRACE_NAMES && BRACE_LIST.test(names[0])) {
+    names = names.flatMap((name) => {
+      const group = name.match(BRACE_LIST);
+      return group ? group[1].split(',').map((alt) => name.slice(0, group.index) + alt + name.slice(group.index + group[0].length)) : [name];
+    });
+  }
+  return names.length <= MAX_BRACE_NAMES ? names : [];
 };
 
 const findNoteRefs = (text) =>
@@ -97,7 +105,7 @@ const findNoteRefs = (text) =>
       decoded = m[1] ? decodeURIComponent(written) : written;
     } catch {}
     return { start: m.index, end: m.index + raw.length, raw, candidates: expandNoteBraces(decoded) };
-  });
+  }).filter((ref) => ref.candidates.length);
 
 const candidatePaths = (candidate, bases, home) => {
   if (candidate.startsWith('~/')) return [path.join(home, candidate.slice(2))];

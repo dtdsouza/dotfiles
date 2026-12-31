@@ -43,6 +43,8 @@ const classifyRequest = (headers, { port, tailnet }) => {
   const host = String(headers.host || '').toLowerCase();
   const localHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
   if (localHosts.includes(host)) {
+    // A browser on this PC never sends these: a proxy in front would hide who is really asking.
+    if (Object.keys(headers).some((name) => /^(x-forwarded-|tailscale-)/.test(name))) return { refusal: [403, 'Proxied requests must use the tailnet name.'] };
     return { via: 'local', origins: new Set(localHosts.map((h) => `http://${h}`)), secure: false, source: 'local' };
   }
   // DNS rebinding: a hostile name that resolves to 127.0.0.1 still sends its own Host.

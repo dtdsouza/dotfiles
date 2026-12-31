@@ -73,12 +73,21 @@ const promptIsReady = (lines, harness = 'claude') => {
 
 const hasDialog = (lines) => lines.filter((l) => l.trim()).slice(-PROMPT_SCAN_LINES).some((l) => /[❯›]\s*\d+\.|Do you want to|Press enter to continue|Would you like to/.test(l));
 
+// A failed child process quotes its whole command line, typed text included, in its message.
+const sendKeys = (args) => {
+  try {
+    tmuxStrict(['send-keys', ...args]);
+  } catch (err) {
+    throw Object.assign(new Error('tmux did not take the keys'), { status: err.status });
+  }
+};
+
 // A trailing `;` in a tmux argument is a command separator, so those go as hex key codes.
 const typeLiteral = (paneId, text) => {
   const trailing = text.length - text.replace(/;+$/, '').length;
   const head = text.slice(0, text.length - trailing);
-  if (head) tmuxStrict(['send-keys', '-t', paneId, '-l', '--', head]);
-  if (trailing) tmuxStrict(['send-keys', '-t', paneId, '-H', ...Array(trailing).fill('3b')]);
+  if (head) sendKeys(['-t', paneId, '-l', '--', head]);
+  if (trailing) sendKeys(['-t', paneId, '-H', ...Array(trailing).fill('3b')]);
 };
 
 const typeIntoAgent = async (pane, text, label, prefix = MESSAGE_PREFIX) => {
@@ -91,7 +100,7 @@ const typeIntoAgent = async (pane, text, label, prefix = MESSAGE_PREFIX) => {
   }
   typeLiteral(pane.id, message);
   await sleep(ENTER_DELAY_MS);
-  tmuxStrict(['send-keys', '-t', pane.id, 'Enter']);
+  sendKeys(['-t', pane.id, 'Enter']);
 };
 
 // Returns the sanitized text (without the prefix) so the caller can audit exactly what was typed.

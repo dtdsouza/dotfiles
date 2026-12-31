@@ -237,7 +237,8 @@ const handleAction = async (req, res, context) => {
     return send(res, 200, { ok: true, message: typeof result === 'string' ? result : result.message });
   } catch (err) {
     if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
-    console.error(`[dashboard] ${context.url.pathname} failed:`, err.message);
+    // Never err.message: a failed command quotes its arguments, which can be what the user typed.
+    console.error(`[dashboard] ${context.url.pathname} failed (exit ${err.status ?? err.code ?? 'unknown'})`);
     return send(res, 500, { ok: false, error: 'The action failed; see the dashboard tab for details.' });
   }
 };

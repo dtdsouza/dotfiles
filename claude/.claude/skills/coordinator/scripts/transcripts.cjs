@@ -19,12 +19,24 @@ const MAX_TEXT = 20000;
 const MAX_STEP = 100;
 const MAX_CACHE = 40;
 
+// Every pattern must take time in proportion to the text: it runs on whatever an agent was sent.
 const SECRETS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g,
+  /[?&]key=[\w-]{20,}/g,
   /\b(?:sk-[A-Za-z0-9_-]{20,}|gl[a-z]{2,5}-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[a-z]-[A-Za-z0-9-]{10,}|A[KS]IA[A-Z0-9]{16})/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  /\b(?:xapp-[A-Za-z0-9-]{10,}|AIza[\w-]{30,}|ya29\.[\w-]{20,}|ATATT[\w=-]{20,}|npm_[A-Za-z0-9]{30,}|tskey-[A-Za-z0-9-]{10,}|[rs]k_(?:live|test)_[A-Za-z0-9]{16,})/g,
+  /(?<![\w-])(?=(?:[\w-]*-)?eyJ[\w-]{10})[\w-]+\.[\w-]{10,}\.[\w-]{10,}/g,
+  /\bauthorization["']?\s{0,5}[:=]\s{0,5}["']?(?:bearer|basic)\s{1,5}[^\s"']{8,}/gi,
+  /\baws_secret_access_key["']?\s{0,5}[:=]\s{0,5}[^\s,]+/gi,
+  /\b[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/:@]{0,200}:[^\s/@]{1,200}@/gi,
 ];
 const mask = (text) => SECRETS.reduce((t, secret) => t.replace(secret, '[hidden]'), String(text));
+// Cut well past the limit before masking, at a space, so no token loses its recognisable beginning or end.
+const cutEarly = (text, max) => {
+  if (text.length <= 2 * max) return text;
+  const head = text.slice(0, 2 * max);
+  return head.slice(0, Math.max(head.lastIndexOf(' '), head.lastIndexOf('\n')) + 1 || undefined);
+};
 const clip = (text, max = MAX_TEXT) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 const INJECTED = /^\s*<(task-notification|command-[a-z]+|local-command-[a-z]+|bash-[a-z]+)\b/;
@@ -54,14 +66,31 @@ const STEP = {
 const stepName = ({ name, input }) => {
   const known = Object.hasOwn(STEP, name) && STEP[name](input || {});
   const mcp = String(name).match(/^mcp__(?:.*__)?([^_].*)$/);
-  return clip(mask(known || `Used ${words(mcp ? mcp[1] : String(name))}`).replace(/\s+/g, ' '), MAX_STEP);
+  return clip(mask(cutEarly(known || `Used ${words(mcp ? mcp[1] : String(name))}`, MAX_STEP * 10)).replace(/\s+/g, ' '), MAX_STEP);
 };
 
 const isObject = (value) => Boolean(value) && typeof value === 'object';
 const objectsIn = (list) => (Array.isArray(list) ? list.filter(isObject) : []);
 const isText = (block) => block.type === 'text' && typeof block.text === 'string';
-const textOf = (content) => (typeof content === 'string' ? content : objectsIn(content).filter(isText).map((b) => b.text).join('\n'));
-const cleanText = (text) => clip(mask(text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').replace(/<\/?pasted_content[^>]*>/g, '')).trim());
+const textsOf = (content) => (typeof content === 'string' ? [content] : objectsIn(content).filter(isText).map((b) => b.text));
+
+const REMINDER = { open: '<system-reminder>', close: '</system-reminder>' };
+// The harness adds these to what the user sent. One that never closes, or holds another, hides the
+// rest; an agent may only be naming the tag, so its own words after it stay.
+const stripReminders = (text, byAgent = false) => {
+  let kept = '';
+  let from = 0;
+  for (let open = text.indexOf(REMINDER.open); open !== -1; open = text.indexOf(REMINDER.open, from)) {
+    kept += text.slice(from, open);
+    const inner = open + REMINDER.open.length;
+    const close = text.indexOf(REMINDER.close, inner);
+    if (byAgent && close === -1) return kept + text.slice(open);
+    if (close === -1 || (!byAgent && text.slice(inner, close).includes(REMINDER.open))) return kept;
+    from = close + REMINDER.close.length;
+  }
+  return kept + text.slice(from);
+};
+const cleanText = (text, byAgent = false) => clip(mask(cutEarly(stripReminders(text, byAgent).replace(/<\/?pasted_content[^<>]*>/g, ''), MAX_TEXT)).trim());
 
 const reportOf = (text, sender) => {
   const found = text.match(REPORT);
@@ -73,9 +102,9 @@ const userEntry = (record, at) => {
   const peer = record.origin && record.origin.kind === 'peer';
   if (record.isSidechain || record.isCompactSummary || record.isVisibleInTranscriptOnly || (record.isMeta && !peer)) return null;
   if (peer) return { kind: 'report', at, ...reportOf(String(record.origin.body || ''), String(record.origin.name || 'another agent')) };
-  const raw = textOf(record.message.content);
-  if (INJECTED.test(raw)) return null;
-  const text = cleanText(raw);
+  const parts = textsOf(record.message.content).map((t) => stripReminders(t)).filter((t) => t.trim());
+  if (INJECTED.test(parts[0] || '')) return null;
+  const text = cleanText(parts.filter((t) => !INJECTED.test(t)).join('\n'));
   if (!text) return null;
   if (TASK_PROMPT.test(text)) return { kind: 'task', at };
   if (text.startsWith(DASHBOARD_PREFIX)) return { kind: 'me', at, text: text.slice(DASHBOARD_PREFIX.length) };
@@ -94,7 +123,7 @@ const askEntry = (block, at, answered) => ({
 });
 
 const blockEntry = (block, at, answered) => {
-  if (isText(block) && block.text.trim()) return { kind: 'agent', at, text: cleanText(block.text) };
+  if (isText(block) && block.text.trim()) return { kind: 'agent', at, text: cleanText(block.text, true) };
   if (block.type !== 'tool_use') return null;
   return block.name === 'AskUserQuestion' ? askEntry(block, at, answered) : { kind: 'step', at, name: stepName(block) };
 };

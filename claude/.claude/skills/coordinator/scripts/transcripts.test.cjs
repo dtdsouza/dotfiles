@@ -55,6 +55,37 @@ describe('toEntries', () => {
     assert.match(entry.text, /\[hidden\]/);
   });
 
+  test('masks more well-known token shapes', () => {
+    const x = (n) => 'x'.repeat(n);
+    const samples = [
+      `http://127.0.0.1:47317/?key=${x(43)}`, `xapp-1-${x(20)}`, `AIza${x(35)}`, `ya29.${x(30)}`, `ATATT${x(40)}`, `npm_${x(36)}`, `tskey-auth-${x(20)}`, `sk_live_${x(24)}`,
+      `Authorization: Bearer ${x(20)}`, `"authorization": "Bearer ${x(20)}"`, `aws_secret_access_key=${x(40)}`, `mysql://app:${x(12)}@db.example.com/shop`, `token-eyJ${x(20)}.${x(6000)}.${x(20)}`,
+    ];
+    for (const sample of samples) {
+      const [entry] = toEntries([say(`before ${sample} after`)]);
+      assert.doesNotMatch(entry.text, /xxxx/, sample.slice(0, 40));
+      assert.match(entry.text, /^before .*\[hidden\].* after$/, sample.slice(0, 40));
+    }
+    assert.equal(toEntries([say('see https://example.com/a:b and the key=value list')])[0].text, 'see https://example.com/a:b and the key=value list');
+  });
+
+  test('stays fast on long text made of token beginnings or open tags', () => {
+    const started = process.hrtime.bigint();
+    for (const piece of ['-eyJaaaaaaaaaaaa', '<system-reminder>', '<pasted_content ', 'a://b:']) toEntries([say(piece.repeat(200000 / piece.length)), user(piece.repeat(200000 / piece.length))]);
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 1000);
+  });
+
+  test('drops injected text blocks, and everything after a reminder that is not closed', () => {
+    const block = (text) => ({ type: 'text', text });
+    const words = (content) => toEntries([user(content)]).map((e) => e.text);
+    assert.deepEqual(words([block('Hello'), block('<task-notification>INNER</task-notification>')]), ['Hello']);
+    assert.deepEqual(words([block('<system-reminder>a</system-reminder><command-name>/x</command-name>')]), []);
+    assert.deepEqual(words('Hi <system-reminder>one<system-reminder>two</system-reminder> INNER</system-reminder> INNER'), ['Hi']);
+    assert.deepEqual(words('Hi <system-reminder>INNER'), ['Hi']);
+    assert.deepEqual(words('Hi <system-reminder>INNER</system-reminder>there'), ['Hi there']);
+    assert.equal(toEntries([say('The `<system-reminder>` tag is added by the tool.')])[0].text, 'The `<system-reminder>` tag is added by the tool.');
+  });
+
   test('skips malformed records and blocks, and keeps the good ones around them', () => {
     const ask = (input) => ({ type: 'assistant', timestamp: at(1), message: { content: [{ type: 'tool_use', id: 'q', name: 'AskUserQuestion', input }] } });
     const broken = [
