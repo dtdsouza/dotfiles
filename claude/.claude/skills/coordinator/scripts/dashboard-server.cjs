@@ -422,6 +422,14 @@ const handlePage = (req, res, context) => {
   return send(res, 200, html, { 'Content-Security-Policy': pageCsp(nonce) });
 };
 
+const parseUrl = (target, port) => {
+  try {
+    return new URL(target, `http://${HOST}:${port}`);
+  } catch {
+    return null;
+  }
+};
+
 // files = { policy, signer, index } turns on the file viewer; null leaves it off.
 const createFileViewer = (policy) => (policy ? { policy, signer: createSigner(), index: createArtifactIndex(policy) } : null);
 
@@ -433,34 +441,30 @@ const createDashboardServer = ({ stateDir, profiles = null, key, tailnet = null,
   const csrf = crypto.randomBytes(32).toString('base64url');
   const allowAction = createRateLimiter(RATE_MAX_ACTIONS);
   const allowPeek = createRateLimiter(RATE_MAX_PEEKS);
-  const server = http.createServer((req, res) => {
+  const base = { stateDir, profiles: knownProfiles, key, csrf, allowAction, allowPeek, auditFile, files, reviews, loops };
+  const handleRequest = async (req, res) => {
     const port = server.address().port;
     const arrival = classifyRequest(req.headers, { port, tailnet });
     if (arrival.refusal) return send(res, arrival.refusal[0], { ok: false, error: arrival.refusal[1] });
-    const context = {
-      ...arrival,
-      stateDir,
-      profiles: knownProfiles,
-      key,
-      csrf,
-      allowAction,
-      allowPeek,
-      auditFile,
-      files,
-      reviews,
-      loops,
-      url: new URL(req.url, `http://${HOST}:${port}`),
-    };
-    if (files && context.url.pathname.startsWith(VIEW_PREFIX) && (req.method === 'GET' || req.method === 'HEAD')) {
+    const url = parseUrl(req.url, port);
+    if (!url) return send(res, 400, { ok: false, error: 'Invalid address.' });
+    if (files && url.pathname.startsWith(VIEW_PREFIX) && (req.method === 'GET' || req.method === 'HEAD')) {
       const self = arrival.via === 'tailnet' ? `https://${tailnet.host}` : `http://${String(req.headers.host).toLowerCase()}`;
-      return handleView(req, res, { url: context.url, policy: files.policy, signer: files.signer, self });
+      return handleView(req, res, { url, policy: files.policy, signer: files.signer, self });
     }
     const handler = req.method === 'GET' ? handlePage : req.method === 'POST' ? handleAction : null;
     if (!handler) return send(res, 405, { ok: false, error: 'Method not allowed.' }, { Allow: 'GET, POST' });
-    Promise.resolve(handler(req, res, context)).catch((err) => {
+    return handler(req, res, { ...base, ...arrival, url });
+  };
+  // Every request goes through this one catch: an error that escapes it ends the whole dashboard.
+  const server = http.createServer(async (req, res) => {
+    try {
+      await handleRequest(req, res);
+    } catch (err) {
       console.error('[dashboard] request failed:', err.message);
-      if (!res.headersSent) send(res, 500, { ok: false, error: 'Internal error.' });
-    });
+      if (res.headersSent) res.destroy();
+      else send(res, 500, { ok: false, error: 'Internal error.' });
+    }
   });
   return server;
 };

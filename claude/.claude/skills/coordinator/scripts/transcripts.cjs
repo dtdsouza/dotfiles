@@ -57,7 +57,10 @@ const stepName = ({ name, input }) => {
   return clip(mask(known || `Used ${words(mcp ? mcp[1] : String(name))}`).replace(/\s+/g, ' '), MAX_STEP);
 };
 
-const textOf = (content) => (typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b.type === 'text').map((b) => b.text).join('\n') : '');
+const isObject = (value) => Boolean(value) && typeof value === 'object';
+const objectsIn = (list) => (Array.isArray(list) ? list.filter(isObject) : []);
+const isText = (block) => block.type === 'text' && typeof block.text === 'string';
+const textOf = (content) => (typeof content === 'string' ? content : objectsIn(content).filter(isText).map((b) => b.text).join('\n'));
 const cleanText = (text) => clip(mask(text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').replace(/<\/?pasted_content[^>]*>/g, '')).trim());
 
 const reportOf = (text, sender) => {
@@ -84,14 +87,14 @@ const askEntry = (block, at, answered) => ({
   kind: 'ask',
   at,
   answered: answered.has(block.id),
-  questions: (Array.isArray(block.input && block.input.questions) ? block.input.questions : []).map((q) => ({
+  questions: objectsIn(block.input && block.input.questions).map((q) => ({
     question: cleanText(String(q.question || '')),
-    options: (Array.isArray(q.options) ? q.options : []).map((o) => clip(cleanText(String(o.label || '')), 200)),
+    options: objectsIn(q.options).map((o) => clip(cleanText(String(o.label || '')), 200)),
   })),
 });
 
 const blockEntry = (block, at, answered) => {
-  if (block.type === 'text' && block.text.trim()) return { kind: 'agent', at, text: cleanText(block.text) };
+  if (isText(block) && block.text.trim()) return { kind: 'agent', at, text: cleanText(block.text) };
   if (block.type !== 'tool_use') return null;
   return block.name === 'AskUserQuestion' ? askEntry(block, at, answered) : { kind: 'step', at, name: stepName(block) };
 };
@@ -111,16 +114,23 @@ const foldSteps = (entries) => {
   return folded.map(({ end, until, ...entry }) => (entry.kind === 'work' ? { ...entry, seconds: Math.max(0, Math.round((end - entry.at) / 1000)) } : entry));
 };
 
+const blocksOf = (record) => objectsIn(record.message.content);
+
+const recordEntries = (record, answered) => {
+  const at = Date.parse(record.timestamp) || 0;
+  try {
+    if (record.type === 'user') return [userEntry(record, at)].filter(Boolean);
+    return record.type === 'assistant' && !record.isSidechain ? blocksOf(record).map((b) => blockEntry(b, at, answered)).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+};
+
+// The file belongs to another program, so a record it writes differently is skipped, never fatal.
 const toEntries = (records) => {
-  const blocks = (r) => (r.message && Array.isArray(r.message.content) ? r.message.content : []);
-  const answered = new Set(records.filter((r) => r.type === 'user').flatMap(blocks).filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id));
-  const entries = records.flatMap((r) => {
-    if (!r.message) return [];
-    const at = Date.parse(r.timestamp) || 0;
-    if (r.type === 'user') return [userEntry(r, at)];
-    return r.type === 'assistant' && !r.isSidechain ? blocks(r).map((b) => blockEntry(b, at, answered)) : [];
-  });
-  return foldSteps(entries.filter(Boolean));
+  const usable = objectsIn(records).filter((r) => isObject(r.message));
+  const answered = new Set(usable.filter((r) => r.type === 'user').flatMap(blocksOf).filter((b) => b.type === 'tool_result').map((b) => b.tool_use_id));
+  return foldSteps(usable.flatMap((r) => recordEntries(r, answered)));
 };
 
 const readSlice = (file, start, length) => {

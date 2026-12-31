@@ -55,6 +55,20 @@ describe('toEntries', () => {
     assert.match(entry.text, /\[hidden\]/);
   });
 
+  test('skips malformed records and blocks, and keeps the good ones around them', () => {
+    const ask = (input) => ({ type: 'assistant', timestamp: at(1), message: { content: [{ type: 'tool_use', id: 'q', name: 'AskUserQuestion', input }] } });
+    const broken = [
+      null, 7, { type: 'user', message: 'text' }, { type: 'user', message: {} },
+      ask({ questions: [null, { question: 'Which color?', options: [null, { label: 'Blue' }] }] }),
+      { type: 'assistant', timestamp: at(2), message: { content: [null, 'x', { type: 'text' }, { type: 'text', text: 5 }, { type: 'text', text: 'Still here' }] } },
+      user([null, { type: 'text' }, { type: 'text', text: 'And me' }], 3),
+      { type: 'user', message: { content: 'x' }, origin: { kind: 'peer', body: { toString: 1 } } },
+    ];
+    const entries = toEntries([user('first'), ...broken, say('last', 9)]);
+    assert.deepEqual(entries.filter((e) => e.text).map((e) => e.text), ['first', 'Still here', 'And me', 'last']);
+    assert.deepEqual(entries.find((e) => e.kind === 'ask').questions, [{ question: 'Which color?', options: ['Blue'] }]);
+  });
+
   test('hides what the harness injects', () => {
     const entries = toEntries([
       user('<task-notification>x</task-notification>'), user('<command-name>/clear</command-name>'), user('meta', 0, { isMeta: true }),
