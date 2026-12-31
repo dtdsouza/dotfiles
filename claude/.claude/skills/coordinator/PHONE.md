@@ -2,9 +2,11 @@
 
 The served dashboard (`agentctl.sh dashboard --serve`, `127.0.0.1:47317`) can be opened from the phone through `tailscale serve`: HTTPS on `https://<pc>.<tailnet>.ts.net`, reachable only inside the tailnet and proxied to 127.0.0.1. **Never use `tailscale funnel` for it**; the server refuses Funnel requests anyway.
 
-On the phone, each live worker card has a **reply box** (types into that worker's Claude prompt, prefixed `[via dashboard]`) and a **Peek** button (the drawer shows the last 60 lines of that worker's pane, refreshed every 3 s while open). The **Coordinator** button in the header opens the same drawer for the coordinator, so its answers to your messages can be read on the phone. Copy jump, Open in terminal and Go to coordinator are hidden there: they only make sense on the PC.
+On the phone, each live worker card has a **reply box** (types into that worker's Claude prompt, prefixed `[via dashboard]`) and a **Peek** button (opens the worker's chat on **Terminal**: the last 60 lines of its pane, refreshed while open). The coordinators are the first chats in the list, with a message box of their own. Copy jump and Open in terminal are hidden there: they only make sense on the PC.
 
 The page opens on the list of agents, folded by group. A tap opens that agent's **chat** (its conversation as readable text, with a message box); **Terminal** in the chat header shows the live pane instead, and **Details** opens the drawer with notes and files. The Kanban is the **Board** tab.
+
+When the server does not answer or was restarted, a bar at the top says **Not connected, last update HH:MM** with a **Reload** button. The page never reloads on its own, so a half-written message is not lost; the bar goes away with the next answer. When only tmux does not answer, the bar says so and the last good board stays. A line at the top of the list names task records or group settings that could not be read.
 
 The **Files** entry in the sidebar (desktop) or the bottom tab bar (phone) lists the workers' HTML reports, videos and PDFs, newest first, with the task each belongs to. Each task's drawer lists its own files, and the artifact paths in its ledger notes (`file://...`, `~/...`, `.claude/tmp/...`) become links. A file opens in a new tab: HTML as the report itself, a video in a player page (`<video controls playsinline>`, seekable), Markdown as plain text.
 
@@ -61,9 +63,12 @@ Discovery is the default because it follows a machine rename after a restart and
   - there is no `Tailscale-Funnel-Request`;
   - `Tailscale-User-Login` is on the allowlist.
 
-  Every other Host except `127.0.0.1:<port>` and `localhost:<port>` gets a 403 (the DNS-rebinding guard). Actions from the tailnet name must carry `Origin: https://<pc>.<tailnet>.ts.net`; local actions keep the `http://127.0.0.1` and `http://localhost` origins.
+  Every other Host except `127.0.0.1:<port>` and `localhost:<port>` gets a 403 (the DNS-rebinding guard). Those two are refused as well when the request carries any `X-Forwarded-*` or `Tailscale-*` header: a proxy must come in through the tailnet name. Actions from the tailnet name must carry `Origin: https://<pc>.<tailnet>.ts.net`; local actions keep the `http://127.0.0.1` and `http://localhost` origins.
 - **The key cookie is still the primary gate.** The server only listens on 127.0.0.1, and any local process can forge every one of those headers there. The Tailscale checks narrow who may try (another tailnet user, a tagged node, a Funnel misconfiguration); they are not a secret. Without the 0600 key file nobody gets the cookie, the page or its CSRF token.
-- **The rest is unchanged.** Actions still need the CSRF header, a same-origin `Sec-Fetch-Site` and JSON, and they are rate-limited (30 a minute). Peek is a GET that needs the cookie and the CSRF header, has its own budget (240 a minute) and sends `Cache-Control: no-store`.
+- **Actions and reads.** Actions still need the CSRF header, a same-origin `Sec-Fetch-Site` and JSON, and they are rate-limited (30 a minute). Peek is a GET that needs the cookie and the CSRF header, has its own budget (240 a minute) and sends `Cache-Control: no-store`. Every other read uses the same gate and shares that budget; only `/api/reviews/status`, polled after an approval, is outside the budget.
+- **Reads may be shared, actions never.** Open pages share one look at tmux for about 1.5 s and one board for about 2.5 s. An action always looks at tmux again before it types or closes anything, and clears what was shared.
+- **What the page itself carries.** Terminal text is not part of the page or of `/api/board`; it only leaves through Peek. A task's notes, summary and files come from `GET /api/task?id=<task>` when its Details open, behind the read gate, the budget and `no-store`. The `status.html` copy still holds notes and terminal lines, so it is written 0600.
+- **Larger answers are compressed.** They share the page with secrets such as the CSRF token, so no request may get its own text echoed into one of them.
 - **The client only ever names a task id, never a pane.** Peek and reply take the pane from the ledger's `meta.json` and require it to still be that task's own pane, in its window and session. They refuse the coordinator's and the dashboard's tabs. The coordinator has its own endpoints, which take no id at all: `/api/coordinator/peek` (read) and `/api/message` (type).
 - **A reply is refused when:**
   - the pane is not running `claude`;
@@ -74,7 +79,7 @@ Discovery is the default because it follows a machine rename after a restart and
 - **The chat view reads saved Claude conversations, read-only, with outputs removed on the server.** `GET /api/chat?id=<task>` or `?coordinator=<profile>` and `GET /api/board` (the sidebar and board lists) use the same read gate as peek, share its 240-a-minute budget and send `no-store`.
   - The request names a task or a profile, never a file or a session. The server finds the conversation from the pane's own process or the ledger's task id and folder, under that profile's Claude folder (`AGENTCTL_CLAUDE_CONFIG_DIR`, else `~/.claude` or `~/.claude-<profile>`). It must be a regular file of this user whose real path stays inside `projects/`; symlinks are refused.
   - What reaches the page: the user's messages, the agent's answers, reports between agents, questions with their options, and short step names ("Edited map.ts", or the agent's own description of a command). Command lines, command output, file contents, folder names in steps and thinking never leave `scripts/transcripts.cjs`; its tests hold that line.
-  - Texts are the agent's own words, so they can still quote something private. Well-known token shapes are replaced with `[hidden]`, but that is a safety net, not a guarantee.
+  - Texts are the agent's own words, so they can still quote something private. Well-known token shapes are replaced with `[hidden]`, but that is a safety net, not a guarantee: the list is in `scripts/transcripts.cjs`, and a secret without a known shape is shown as it is.
   - The page renders everything as escaped text with a small Markdown subset; only `http(s)` links become links, opened with `noopener noreferrer`.
 - **Audit log.** Every message typed into a pane (replies and coordinator messages) is appended to `~/.local/state/agentctl/dashboard-audit.jsonl` (0600) as `{at, task, source, text}`. `source` is `local` or `tailnet:<login>`.
 
@@ -101,7 +106,7 @@ The **Loops** area (desktop sidebar, phone tab **Loops**) shows and drives the b
 - **Extension allowlist.** `.html .htm .mp4 .webm .png .jpg .jpeg .gif .webp .svg .pdf .md`. Anything else is refused, and Markdown is shown as escaped text.
 - **Isolation: an opaque origin.** Every file response carries `Content-Security-Policy: sandbox ...` without `allow-same-origin`. A report runs in an opaque origin: it cannot read the dashboard's cookie or DOM, its requests to the dashboard carry `Origin: null` and no `SameSite=Strict` cookie, and its CSP adds `connect-src 'none'` and `form-action 'none'`. Scripts, popups and downloads stay allowed so interactive reports work. The action endpoints accept only the dashboard's exact origin, and the reads (peek) now also refuse any `Origin` header that is not the dashboard's. PDFs are the exception: Chrome cannot show a PDF in a sandboxed document, so they rely on the browser's PDF viewer isolation.
 - **Auth: signed view links.** The sandboxed page's own `<img>` and `<video>` requests cannot carry the `SameSite=Strict` cookie, so files are opened by `/v/<expiry>.<depth>.<hmac>/<path>` links instead. Only the cookie-gated dashboard page and its Files list mint them.
-  - The HMAC-SHA256 uses a random secret created at server start, and a link lasts 1 hour.
+  - The HMAC-SHA256 uses a random secret created at server start, and a link lasts 50 to 60 minutes, never more than 1 hour (the end is rounded down so that the page does not change on every refresh).
   - A link covers one file. An HTML report's link covers its artifact folder (`.claude/tmp/<folder>/`), so its relative images and videos load, but not a sibling task's folder.
   - The served file must still pass every check above.
   - The Files list is `GET /api/files`, behind the same read gate, budget and `no-store` as `/api/chat`. `/files` only redirects to that screen; it still needs the cookie and refuses a navigation started by another site or by a sandboxed report.
@@ -124,8 +129,9 @@ Restart the existing dashboard server after changing profile roots.
 For Personal repo tasks, save final reports under `<workdir>/.claude/tmp/<task-id>/`.
 For non-repo tasks, use `~/workspace/github/.claude/tmp/<task-id>/`. Copy finished output
 from `/tmp` into that folder, including relative image/video assets, and include the final
-absolute path in the task's ledger report. **Files** discovers HTML, videos and PDFs within
-30 seconds; task notes link other supported types too. Personal drawers have their own file
+absolute path in the task's ledger report. **Files** discovers HTML, videos and PDFs in
+the background: a list older than 30 seconds is shown once more while the new one is made, so a
+new file can need one more refresh; task notes link other supported types too. Personal drawers have their own file
 links, and Files uses `personal/<task-id>` links so matching task names across profiles do
 not point at the wrong card. Each profile owns the files under its own roots (Twism: the
 defaults or the explicit global roots; Personal: exactly its `AGENTCTL_FILE_ROOTS`), and a
@@ -147,7 +153,8 @@ viewer; no proxy or tailnet policy change is needed.
 
 - iOS Safari and Android Chrome keep the `SameSite=Strict` cookie after the key redirect and after a home-screen launch.
 - The chat view: the keyboard does not cover the message box, and back returns to the list.
-- The keyboard does not cover the reply box, and the drawer scrolls while the peek panel refreshes.
+- The keyboard does not cover the reply box, and Terminal scrolls while it refreshes.
+- The Not connected bar stays below the phone's status bar.
 - The review panel opens full screen with the Approve bar pinned above the home indicator, and long findings and snippets scroll inside it (not checked in a browser yet: the headless browser does not start in the agent sandbox).
 - The page and peek keep working when the phone switches between Wi-Fi and mobile data (Tailscale reconnects).
 - Videos play and seek in the player on iOS Safari and Android Chrome. Desktop Chromium and WebKit do, through Range requests. A report opened from a home-screen launch shows in the browser's in-app view.
