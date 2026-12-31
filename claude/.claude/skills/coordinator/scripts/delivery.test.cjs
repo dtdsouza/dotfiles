@@ -5,7 +5,7 @@ const os = require('os');
 const path = require('path');
 // Regression: treating every visible › as empty lets a report submit a human draft.
 test('Codex composer separates draft, dialog, idle and busy', () => {
-  const {classify} = require('./codex-delivery.cjs');
+  const {classify} = require('./delivery.cjs');
   assert.equal(classify('› human draft\n\n  GPT-6.1-Sol low').kind, 'draft');
   assert.equal(classify('› 1. Yes\n  2. No\n enter confirm').kind, 'blocked');
   assert.equal(classify('Would you like to run the following command?\n›\n  GPT-6.1-Sol').kind, 'blocked');
@@ -24,7 +24,7 @@ function fixture(options={}) {
     paste: text=>{typed.push(text);view=(options.view?.includes('esc to interrupt')?'• Working (3s • esc to interrupt)\n':'')+'› [Pasted Content '+Array.from(text).length+' chars]\n\n  GPT-6.1-Sol low';},
     key:key=>{keys.push(key);if(!options.stuck){accepted.push(typed.at(-1));view=empty;}},
   };
-  const api=require('./codex-delivery.cjs');
+  const api=require('./delivery.cjs');
   return {dir,io,api,typed,keys,accepted,setView:s=>view=s,setPane:p=>current=p,send:(text='literal',id='one')=>api.deliver({stateDir:dir,pane,text,id,io,settleMs:1,pollMs:1,observeMs:3})};
 }
 test('long burst settles and submits exactly once, duplicate id does not retype',async()=>{
@@ -135,4 +135,54 @@ test('manual resolution refuses unsent pending input rather than manufacturing a
 test('extra human text after an owned collapsed paste never receives a submit key',async()=>{
  const f=fixture();f.io.paste=t=>{f.typed.push(t);f.setView('› [Pasted Content '+t.length+' chars]\n  HUMAN APPENDIX\n\n  GPT-6.1-Sol low');};
  assert.equal((await f.send()).status,'uncertain');assert.deepEqual(f.keys,[]);
+});
+
+const CLAUDE_RULE='─'.repeat(40);
+const claudeScreen=(inside,footer='  ⏵⏵ auto mode on')=>`${CLAUDE_RULE}\n❯\u00a0${inside}\n${CLAUDE_RULE}\n${footer}`;
+const claudePane={...pane,command:'claude',profile:'personal',role:'coordinator',task:''};
+function claudeFixture({inside='',footer,target=claudePane}={}){
+ const f=fixture();let current={...target};const s={inside,footer};
+ f.io.identity=()=>current;f.io.capture=()=>claudeScreen(s.inside,s.footer);
+ f.io.paste=t=>{f.typed.push(t);s.inside=t;};
+ f.io.key=k=>{f.keys.push(k);f.accepted.push(f.typed.at(-1));s.inside='';};
+ const opts={stateDir:f.dir,pane:target,io:f.io,settleMs:1,pollMs:1,observeMs:3};
+ return {...f,s,setPane:p=>current=p,opts,send:(text='hello',id='one')=>f.api.deliver({...opts,text,id})};
+}
+test('Claude: idle is accepted, working is queued, both with Enter',async()=>{
+ const idle=claudeFixture();assert.equal((await idle.send()).status,'accepted');assert.deepEqual(idle.keys,['Enter']);
+ const busy=claudeFixture({footer:'  esc to interrupt'});assert.equal((await busy.send()).status,'queued');assert.deepEqual(busy.keys,['Enter']);
+});
+test('Claude: a human draft gets no paste and no key, and the message goes out once it is gone',async()=>{
+ const f=claudeFixture({inside:'my unsent words'});assert.equal((await f.send()).status,'pending');
+ assert.deepEqual(f.typed,[]);assert.deepEqual(f.keys,[]);assert.equal(f.s.inside,'my unsent words');
+ f.s.inside='';await f.api.drain(f.opts);assert.deepEqual(f.accepted,['hello']);
+});
+test('Claude: words typed by a person during the paste stop the submit',async()=>{
+ const f=claudeFixture();f.io.paste=t=>{f.typed.push(t);f.s.inside='human '+t;};
+ assert.equal((await f.send()).status,'uncertain');assert.deepEqual(f.keys,[]);
+});
+test('Claude and Codex coordinators of one profile never share a queue',async()=>{
+ const api=require('./delivery.cjs');const codex={...claudePane,command:'codex'};
+ assert.notEqual(api.folder('/s',codex),api.folder('/s',claudePane));
+ assert.match(api.folder('/s',codex),/^\/s\/delivery\/personal\//);
+});
+test('a pane of another profile keeps its own queue and identity',async()=>{
+ const target={...claudePane,profile:'twism',session:'0'};const f=claudeFixture({target});
+ assert.equal((await f.send()).status,'accepted');
+ const g=claudeFixture({target});g.setPane({...target,profile:'personal'});
+ assert.equal((await g.send()).status,'failed');assert.deepEqual(g.typed,[]);
+});
+test('an uncertain message to a coordinator that was replaced no longer blocks the queue',async()=>{
+ const f=claudeFixture();const paste=f.io.paste;f.io.paste=t=>{f.typed.push(t);f.s.inside='human '+t;};
+ assert.equal((await f.send('first','a')).status,'uncertain');
+ const next={...claudePane,id:'%950',pid:'950',processToken:'950:1'};f.setPane(next);f.s.inside='';f.io.paste=paste;
+ const io={...f.io,identity:()=>next};
+ assert.equal((await f.api.deliver({...f.opts,io,pane:next,text:'second',id:'b'})).status,'accepted');
+ assert.deepEqual(f.accepted,['second']);
+});
+test('an uncertain message holds back later ones only while its text is still in the prompt',async()=>{
+ const f=claudeFixture();const key=f.io.key;f.io.key=k=>{f.keys.push(k);};
+ assert.equal((await f.send('first','a')).status,'uncertain');
+ f.io.key=key;assert.equal((await f.send('second','b')).status,'pending');assert.deepEqual(f.typed,['first']);
+ f.s.inside='';await f.api.drain(f.opts);assert.deepEqual(f.accepted,['second']);
 });

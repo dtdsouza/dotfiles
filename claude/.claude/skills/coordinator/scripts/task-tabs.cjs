@@ -9,6 +9,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { tmux, tmuxStrict } = require('./tmux.cjs');
 const { PRIMARY_PROFILE, loadProfiles } = require('./profiles.cjs');
+const { foregroundAgents, agentOn } = require('./agents.cjs');
 
 const ROLE_OPTION = '@agentctl-role';
 const PROFILE_OPTION = '@agentctl-profile';
@@ -47,18 +48,26 @@ const paneStartTimes = (pids) => {
   }
 };
 
+const runningAgents = () => {
+  try {
+    return foregroundAgents();
+  } catch {
+    return new Map();
+  }
+};
+
 // tmux replaces control characters such as \x1f with '_' in -F output, hence the printable '|' separator (name last).
 const listPanes = () => {
   const panes = tmux([
     'list-panes',
     '-a',
     '-F',
-    `#{pane_id}|#{window_id}|#{session_name}|#{pane_pid}|#{pane_current_command}|#{${ROLE_OPTION}}|#{${PROFILE_OPTION}}|#{${TASK_OPTION}}|#{window_activity}|#{window_name}`,
+    `#{pane_id}|#{window_id}|#{session_name}|#{pane_pid}|#{pane_current_command}|#{${ROLE_OPTION}}|#{${PROFILE_OPTION}}|#{${TASK_OPTION}}|#{window_activity}|#{pane_tty}|#{window_name}`,
   ])
     .split('\n')
     .filter(Boolean)
     .map((l) => l.split('|'))
-    .map(([id, windowId, session, pid, command, role, profile, task, activity, ...name]) => ({
+    .map(([id, windowId, session, pid, command, role, profile, task, activity, tty, ...name]) => ({
       id,
       windowId,
       session,
@@ -68,10 +77,12 @@ const listPanes = () => {
       profile,
       task,
       activity: Number(activity),
+      tty,
       windowName: name.join('|'),
     }));
   const started = paneStartTimes([...new Set(panes.map((p) => p.pid).filter(Boolean))]);
-  return panes.map((p) => ({ ...p, startedAt: started.get(p.pid) }));
+  const agents = panes.length ? runningAgents() : new Map();
+  return panes.map(({ tty, ...p }) => ({ ...p, command: agentOn(agents, tty)?.comm || p.command, startedAt: started.get(p.pid) }));
 };
 
 const sessionProfilesOf = (profiles) => new Map(profiles.filter((p) => p.session).map((p) => [p.session, p.name]));
