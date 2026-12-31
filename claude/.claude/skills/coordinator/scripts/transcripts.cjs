@@ -4,6 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { PRIMARY_PROFILE } = require('./profiles.cjs');
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -192,17 +193,23 @@ const remember = (key, value) => {
 
 const readConversation = (file, { windows = WINDOWS } = {}) => {
   const { size, mtimeMs } = fs.lstatSync(file);
-  const version = `${size}-${Math.round(mtimeMs)}`;
+  const stamp = `${size}-${Math.round(mtimeMs)}`;
   const cached = cache.get(file);
-  if (cached && cached.version === version) return cached;
+  if (cached && cached.stamp === stamp) return cached.conversation;
   const read = (window) => {
     const start = Math.max(0, size - window);
     const text = readSlice(file, start, size - start);
     // The first line of a window is almost always cut in half.
-    return { entries: toEntries(parseLines(start ? text.slice(text.indexOf('\n') + 1) : text)), cut: start > 0 };
+    return { window, entries: toEntries(parseLines(start ? text.slice(text.indexOf('\n') + 1) : text)), cut: start > 0 };
   };
-  const found = windows.reduce((best, window) => (best && (!best.cut || (best.entries.length >= ENOUGH_ENTRIES && best.entries.some((e) => e.kind === 'me' || e.kind === 'task'))) ? best : read(window)), null);
-  return remember(file, { version, truncated: found.cut || found.entries.length > MAX_ENTRIES, entries: found.entries.slice(-MAX_ENTRIES) });
+  const candidates = windows.slice(Math.max(0, windows.indexOf(cached && cached.window)));
+  const found = candidates.reduce((best, window) => (best && (!best.cut || (best.entries.length >= ENOUGH_ENTRIES && best.entries.some((e) => e.kind === 'me' || e.kind === 'task'))) ? best : read(window)), null);
+  const shown = { truncated: found.cut || found.entries.length > MAX_ENTRIES, entries: found.entries.slice(-MAX_ENTRIES) };
+  // The file grows with every tool result, so its size says little about what the chat shows.
+  const version = crypto.createHash('sha256').update(JSON.stringify(shown)).digest('base64url');
+  const conversation = { ...shown, version };
+  remember(file, { stamp, window: found.window, conversation });
+  return conversation;
 };
 
 const ownFile = (file, projects) => {

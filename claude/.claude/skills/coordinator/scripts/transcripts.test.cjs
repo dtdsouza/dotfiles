@@ -165,6 +165,31 @@ describe('findTranscript', () => {
 });
 
 describe('readConversation', () => {
+  test('its version changes with what the chat shows, not with hidden tool output', () => {
+    const file = write(claudeDir(), SID, [say('first'), use('Bash', { description: 'Run it' }, 1)]);
+    const { version } = readConversation(file);
+    fs.appendFileSync(file, `${JSON.stringify(result('t1', 'long hidden output', 2))}\n`);
+    assert.equal(readConversation(file).version, version);
+    fs.appendFileSync(file, `${JSON.stringify(say('second', 3))}\n`);
+    assert.notEqual(readConversation(file).version, version);
+  });
+
+  test('starts at the size that was enough the last time', () => {
+    const file = write(claudeDir(), SID, [user('first'), ...Array.from({ length: 40 }, (_, i) => say(`message ${i} ${'x'.repeat(500)}`, i))]);
+    const windows = [2000, 5_000_000];
+    readConversation(file, { windows });
+    const read = fs.readSync;
+    const sizes = [];
+    fs.readSync = (...args) => { sizes.push(args[3]); return read(...args); };
+    fs.appendFileSync(file, `${JSON.stringify(say('more', 50))}\n`);
+    try {
+      assert.equal(readConversation(file, { windows }).entries.at(-1).text, 'more');
+    } finally {
+      fs.readSync = read;
+    }
+    assert.equal(sizes.length, 1);
+  });
+
   test('reads only the end of a huge file and says so', () => {
     const dir = claudeDir();
     const file = write(dir, SID, [say('first'), ...Array.from({ length: 200 }, (_, i) => say(`message ${i} ${'x'.repeat(2000)}`, i))]);
@@ -180,13 +205,13 @@ describe('readConversation', () => {
     assert.equal(readConversation(file, { windows: [50_000, 200_000] }).entries[0].text, 'My question');
   });
 
-  test('the version changes when the file grows, and a half-written line is skipped', () => {
+  test('a half-written line is skipped and changes nothing', () => {
     const dir = claudeDir();
     const file = write(dir, SID, [say('one')]);
     const first = readConversation(file);
     fs.appendFileSync(file, '{"type":"assis');
     const second = readConversation(file);
-    assert.notEqual(first.version, second.version);
+    assert.equal(first.version, second.version);
     assert.deepEqual(second.entries.map((e) => e.text), ['one']);
   });
 });

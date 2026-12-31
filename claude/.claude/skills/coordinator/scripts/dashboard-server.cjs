@@ -7,6 +7,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const zlib = require('zlib');
+const { promisify } = require('util');
 const { DEFAULT_PORT, css, collectProfileItems, boardParts, render, writePage } = require('./dashboard.cjs');
 const actions = require('./dashboard-actions.cjs');
 const { PRIMARY_PROFILE, loadProfiles, taskKey, parseTaskKey } = require('./profiles.cjs');
@@ -89,11 +90,19 @@ const send = (res, status, body, headers = {}) => {
   res.end(isJson ? JSON.stringify(body) : body);
 };
 
-// The board is close to 1 MB of repetitive markup, refreshed on phones too.
-const sendPacked = (req, res, body) => {
-  if (!/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return send(res, 200, body);
-  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
-  return res.end(zlib.gzipSync(JSON.stringify(body), { level: 5 }));
+const gzip = promisify(zlib.gzip);
+const PACK_FROM_BYTES = 1024;
+
+// For the larger answers, refreshed on phones too. Secrets share the compressed page, so no request
+// may put its own text into one of these answers: the size would then help to guess them.
+const sendPacked = async (req, res, body, headers = {}) => {
+  const isJson = typeof body !== 'string';
+  const text = isJson ? JSON.stringify(body) : body;
+  const type = { 'Content-Type': isJson ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8', Vary: 'Accept-Encoding' };
+  if (text.length < PACK_FROM_BYTES || !/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return send(res, 200, body, { ...type, ...headers });
+  const packed = await gzip(text, { level: 5 });
+  res.writeHead(200, { ...SECURITY_HEADERS, ...type, 'Content-Encoding': 'gzip', 'Content-Length': packed.length, ...headers });
+  return res.end(packed);
 };
 
 const pageCsp = (nonce) =>
@@ -261,7 +270,7 @@ const handlePeek = async (req, res, context, readPane) => {
   if (!context.allowPeek()) return send(res, 429, { ok: false, error: 'Too many refreshes; wait a minute.' });
   try {
     const { lines, command } = await readPane();
-    return send(res, 200, { ok: true, lines, command, at: new Date().toISOString() });
+    return await sendPacked(req, res, { ok: true, lines, command, at: new Date().toISOString() });
   } catch (err) {
     if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
     throw err;
@@ -308,7 +317,7 @@ const handleLoopRead = async (req, res, context, read) => {
   if (refusal) return send(res, refusal[0], { ok: false, error: refusal[1], reload: refusal[0] === 403 && /token/.test(refusal[1]) });
   if (!context.allowPeek()) return send(res, 429, { ok: false, error: 'Too many refreshes; wait a minute.' });
   try {
-    return send(res, 200, { ok: true, ...(await read(loopsOf(context), context.url.searchParams)) });
+    return await sendPacked(req, res, { ok: true, ...(await read(loopsOf(context), context.url.searchParams)) });
   } catch (err) {
     if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
     throw err;
@@ -420,7 +429,7 @@ const handlePage = (req, res, context) => {
   const nonce = crypto.randomBytes(16).toString('base64');
   const { items, options } = pageModel(context);
   const html = render(items, { ...options, served: { ...options.served, csrf: context.csrf, nonce } });
-  return send(res, 200, html, { 'Content-Security-Policy': pageCsp(nonce) });
+  return sendPacked(req, res, html, { 'Content-Security-Policy': pageCsp(nonce) });
 };
 
 const parseUrl = (target, port) => {

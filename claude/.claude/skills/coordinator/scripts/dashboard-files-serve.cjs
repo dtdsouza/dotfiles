@@ -8,6 +8,8 @@ const { resolveViewable } = require('./dashboard-files-policy.cjs');
 
 const VIEW_PREFIX = '/v/';
 const TOKEN_TTL_SECONDS = 3600;
+// Links made close together are identical, so a list that did not change reads as unchanged.
+const EXPIRY_STEP_SECONDS = 600;
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const TOKEN_PATTERN = /^(\d{1,12})\.(\d{1,3})\.([A-Za-z0-9_-]{43})$/;
 const FONT_SOURCES = 'https://fonts.gstatic.com https://cdn.fontshare.com https://api.fontshare.com';
@@ -22,7 +24,9 @@ const createSigner = ({ secret = crypto.randomBytes(32), now = Date.now, ttlSeco
   return {
     // scope is the file itself or a folder above it; the link then also opens that folder's other files.
     href: (file, scope = file) => {
-      const exp = Math.floor(now() / 1000) + ttlSeconds;
+      // Rounded down: a link may last a little less than the limit, never more.
+      const step = Math.min(EXPIRY_STEP_SECONDS, Math.ceil(ttlSeconds / 6));
+      const exp = Math.floor((Math.floor(now() / 1000) + ttlSeconds) / step) * step;
       const depth = scope.split('/').length - 1;
       return `${VIEW_PREFIX}${exp}.${depth}.${mac(exp, scope)}${encodePath(file)}`;
     },

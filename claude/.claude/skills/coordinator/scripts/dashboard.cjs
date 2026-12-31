@@ -21,6 +21,7 @@ const { draftCardHtml, draftsCss } = require('./loops-drafts.cjs');
 
 const { themed, themeHeadScript, themeButtonHtml, themeButtonCss, themeScript } = require('./dashboard-theme.cjs');
 
+const PAGE_LIB = fs.readFileSync(path.join(__dirname, 'dashboard-page-lib.js'), 'utf8');
 const PAGE_RELOAD_SECONDS = 300;
 const STALE_ON_FOCUS_SECONDS = 60;
 const DEFAULT_PORT = 47317;
@@ -588,7 +589,7 @@ ${shell ? `<div class="shell">${sidebarHtml({ list: sideList, navHtml: sideNavHt
 ${spriteDefsHtml(shell ? Object.keys(SPRITES) : items.map((a) => spriteKind({ status: a.status, live: a.win !== '-' })))}
 ${shell ? `<div class="boardbody">${board}</div></div><section class="loopview" hidden></section>${served.files ? filesViewHtml(profiles) : ''}</div></div>${tabBarHtml({ loops, files: Boolean(served.files) })}` : board}
 <div class="scrim"></div><aside class="drawer"></aside>${served ? '<div class="toast" role="status" aria-live="polite"></div>' : ''}
-<script${nonce}>${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
+<script${nonce}>${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? PAGE_LIB + ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
 };
 
 const writePage = (stateDir, out, options = {}) => {

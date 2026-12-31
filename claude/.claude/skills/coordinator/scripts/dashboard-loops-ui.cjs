@@ -167,7 +167,7 @@ function loopPageHtml(d) {
     + settings + '</div>';
 }
 let loopShown = '';
-let loopTimer;
+let stopLoopPoll = () => {};
 const pageBusy = () => { const el = view(); return !!el && (!!el.querySelector('.armed') || [...el.querySelectorAll('input,select')].some((i) => i === document.activeElement)); };
 async function renderLoopPage(id, quiet) {
   const el = view();
@@ -180,10 +180,10 @@ async function renderLoopPage(id, quiet) {
   }
 }
 window.renderLoopRoute = (route) => {
-  clearInterval(loopTimer);
+  stopLoopPoll();
   loopShown = route.view === 'loop' ? route.id : '';
   if (route.view === 'loops') { renderLoopList(); refreshLoops(); }
-  if (route.view === 'loop') { renderLoopPage(route.id, false); loopTimer = setInterval(() => renderLoopPage(route.id, true), ${LOOP_PAGE_POLL_MS}); }
+  if (route.view === 'loop') { renderLoopPage(route.id, false); stopLoopPoll = pollWhileVisible(() => renderLoopPage(route.id, true), ${LOOP_PAGE_POLL_MS}); }
 };
 const settingValue = (button) => {
   const input = button.closest('.st').querySelector('input,select');
@@ -249,7 +249,7 @@ document.addEventListener('click', (e) => {
 const baseBusy = window.dashboardBusy;
 window.dashboardBusy = () => (baseBusy ? baseBusy() : false) || pageBusy() || !!document.querySelector('textarea.dfedit');
 refreshLoops();
-setInterval(refreshLoops, ${LOOPS_POLL_MS});
+pollWhileVisible(refreshLoops, ${LOOPS_POLL_MS});
 
 const KIND_TEXT = { 'real-bug': 'suspected bug', 'not-a-bug': 'not a bug', 'data-request': 'data/CX request', contribute: 'context for an open ticket', noise: 'noise', unknown: 'case' };
 let draftShown = null;

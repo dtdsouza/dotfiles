@@ -208,6 +208,18 @@ describe('signed view links', () => {
     assert.equal(signer.verify(link).refusal[0], 410);
   });
 
+  test('a link made a little later is the same link, and never lasts more than an hour', () => {
+    const clock = { now: 1_800_000_060_000 };
+    const signer = createSigner({ now: () => clock.now });
+    const link = signer.href('/a/b.html');
+    clock.now += 5 * 60000;
+    assert.equal(signer.href('/a/b.html'), link);
+    clock.now += 44 * 60000;
+    assert.equal(signer.verify(link).refusal, undefined, 'lasts at least 50 minutes');
+    clock.now += 11 * 60000 + 1000;
+    assert.equal(signer.verify(link).refusal[0], 410);
+  });
+
   test('parseRange follows RFC 9110', () => {
     assert.deepEqual(parseRange('bytes=0-1', 100), { start: 0, end: 1 });
     assert.deepEqual(parseRange('bytes=90-', 100), { start: 90, end: 99 });

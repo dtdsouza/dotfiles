@@ -155,6 +155,17 @@ test('GET /api/board returns fresh lists without the key, token or old tasks in 
   assert.equal((await get('/api/board', { Cookie: '' })).status, 401);
 });
 
+test('the page is compressed when the browser accepts it, with its own protections kept', async () => {
+  const plain = await get('/');
+  const packed = await get('/', { 'Accept-Encoding': 'gzip, br' });
+  assert.equal(plain.headers['content-encoding'], undefined);
+  assert.equal(packed.headers['content-encoding'], 'gzip');
+  assert.equal(packed.headers.vary, 'Accept-Encoding');
+  assert.equal(packed.headers['content-type'], 'text/html; charset=utf-8');
+  assert.match(packed.headers['content-security-policy'], /script-src 'nonce-/);
+  assert.ok(Number(packed.headers['content-length']) < plain.body.length / 2);
+});
+
 test('GET /api/board sends almost nothing when nothing changed, and is compressed otherwise', async () => {
   const { version } = (await get('/api/board')).json();
   const again = (await get(`/api/board?since=${encodeURIComponent(version)}`)).json();
