@@ -90,22 +90,28 @@ const typeLiteral = (paneId, text) => {
   if (trailing) sendKeys(['-t', paneId, '-H', ...Array(trailing).fill('3b')]);
 };
 
-const typeIntoAgent = async (pane, text, label, prefix = MESSAGE_PREFIX) => {
-  const message = prefix + text;
+const refuseUnlessReady = (pane, label) => {
   if (!HARNESS_COMMANDS.includes(pane.command)) {
     throw new ActionError(`The ${label} pane is running ${pane.command || 'nothing'}, not Claude or Codex; nothing was sent.`);
   }
   if (!promptIsReady(capturePane(pane.id), pane.command)) {
     throw new ActionError(`The ${label} is showing a dialog, not its prompt; answer it in the terminal first.`);
   }
-  typeLiteral(pane.id, message);
+};
+
+const typeIntoAgent = async (pane, text, label, prefix = MESSAGE_PREFIX) => {
+  refuseUnlessReady(pane, label);
+  typeLiteral(pane.id, prefix + text);
   await sleep(ENTER_DELAY_MS);
   sendKeys(['-t', pane.id, 'Enter']);
 };
 
+// note: names the files sent along; it is made by the server, and with it the text may be empty.
+const withNote = (text, note) => (note && typeof text === 'string' && !text.trim() ? note : [sanitizeMessage(text), note].filter(Boolean).join(' '));
+
 // Returns the sanitized text (without the prefix) so the caller can audit exactly what was typed.
-const sendToCoordinator = async (text, scope = {}, prefix = MESSAGE_PREFIX) => {
-  const clean = sanitizeMessage(text);
+const sendToCoordinator = async (text, scope = {}, prefix = MESSAGE_PREFIX, note = '') => {
+  const clean = withNote(text, note);
   await typeIntoAgent(resolveCoordinator(listPanes(), scope), clean, 'coordinator', prefix);
   return { message: 'Sent to the coordinator.', task: 'coordinator', text: clean };
 };
@@ -204,8 +210,12 @@ const peekTask = async (scope, id, panes) => capturePeek(resolveTaskPane(scope, 
 
 const peekCoordinator = async (scope = {}, panes = listPanes()) => capturePeek(resolveCoordinator(panes, scope));
 
-const replyToTask = async (scope, id, text) => {
-  const clean = sanitizeMessage(text);
+// Asked before a file is received, so a large one is not sent for nothing.
+const checkCoordinatorReady = (scope = {}) => refuseUnlessReady(resolveCoordinator(listPanes(), scope), 'coordinator');
+const checkTaskReady = (scope, id) => refuseUnlessReady(resolveTaskPane(scope, id), `${id} worker`);
+
+const replyToTask = async (scope, id, text, note = '') => {
+  const clean = withNote(text, note);
   await typeIntoAgent(resolveTaskPane(scope, id), clean, `${id} worker`);
   return { message: `Sent to ${id}.`, task: id, text: clean };
 };
@@ -256,6 +266,8 @@ module.exports = {
   sanitizeMessage,
   promptIsReady,
   sendToCoordinator,
+  checkCoordinatorReady,
+  checkTaskReady,
   peekTask,
   peekCoordinator,
   chatCoordinator,

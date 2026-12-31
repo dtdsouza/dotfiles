@@ -90,12 +90,13 @@ async function act(path, body) {
   const { message } = await jsonAnswer(fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Dashboard-Token': CSRF }, body: JSON.stringify(body || {}) }));
   return message;
 }
-async function run(button, path, body, after) {
+const run = (button, path, body, after) => runWork(button, () => act(path, body), after);
+async function runWork(button, work, after) {
   button.disabled = true;
-  try { toast(await act(path, body), true); if (after) after(); } catch (err) { toast(err.message, false); } finally { button.disabled = false; }
+  try { toast(await work(), true); if (after) after(); } catch (err) { toast(err.message, false); } finally { button.disabled = false; }
 }
-const typing = () => [...document.querySelectorAll('.reply input')].some((i) => i === document.activeElement || i.value !== '');
-window.dashboardBusy = () => typing() || document.body.classList.contains('open') || !!document.querySelector('.armed, .approving');
+const typing = () => [...document.querySelectorAll('.reply input[name=text]')].some((i) => i === document.activeElement || i.value !== '');
+window.dashboardBusy = () => typing() || document.querySelectorAll('.fchip').length > 0 || document.body.classList.contains('open') || !!document.querySelector('.armed, .approving');
 const profileBody = (el, body) => (el && el.dataset.profile ? { ...body, profile: el.dataset.profile } : body);
 function armed(button, label) {
   if (button.classList.contains('armed')) { button.classList.remove('armed'); clearTimeout(button.armTimer); return true; }
@@ -116,16 +117,24 @@ document.addEventListener('submit', (e) => {
   const form = e.target.closest('form.reply');
   if (!form) return;
   e.preventDefault();
-  const input = form.querySelector('input');
+  const input = form.querySelector('input[name=text]');
   const text = input.value.trim();
-  if (!text) return input.focus();
+  const button = form.querySelector('button[type=submit]');
+  const files = filesOf(form);
+  if (button.disabled) return;
+  if (!text && !files.length) return input.focus();
   const toCoordinator = isCoordinatorPeek(form.dataset.reply);
   const profile = peekProfile(form.dataset.reply);
   const body = toCoordinator ? (profile ? { text, profile } : { text }) : { id: form.dataset.reply, text };
-  run(form.querySelector('button'), toCoordinator ? '/api/message' : '/api/reply', body, () => {
+  const work = async () => {
+    const uploads = files.length ? { files: await uploadAll(form, files, toCoordinator ? 'profile=' + encodeURIComponent(profile) : 'id=' + encodeURIComponent(form.dataset.reply)) } : {};
+    return act(toCoordinator ? '/api/message' : '/api/reply', { ...body, ...uploads });
+  };
+  runWork(button, work, () => {
+    setFiles(form, []);
     if (input.value.trim() === text) input.value = '';
     input.blur();
-    form.dispatchEvent(new CustomEvent('reply-sent', { bubbles: true, detail: { text } }));
+    form.dispatchEvent(new CustomEvent('reply-sent', { bubbles: true, detail: { text, files: files.map((f) => f.name) } }));
   });
 });
 const reloadSoon = () => setTimeout(reloadIfIdle, 1200);

@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { PRIMARY_PROFILE } = require('./profiles.cjs');
+const { splitAttachments } = require('./dashboard-uploads.cjs');
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PID = /^\d{1,10}$/;
@@ -108,7 +109,10 @@ const userEntry = (record, at) => {
   const text = cleanText(parts.filter((t) => !INJECTED.test(t)).join('\n'));
   if (!text) return null;
   if (TASK_PROMPT.test(text)) return { kind: 'task', at };
-  if (text.startsWith(DASHBOARD_PREFIX)) return { kind: 'me', at, text: text.slice(DASHBOARD_PREFIX.length) };
+  if (text.startsWith(DASHBOARD_PREFIX)) {
+    const { files, ...sent } = splitAttachments(text.slice(DASHBOARD_PREFIX.length));
+    return { kind: 'me', at, ...sent, ...(files.length ? { files } : {}) };
+  }
   const report = reportOf(text);
   return report ? { kind: 'report', at, ...report } : { kind: 'me', at, text };
 };

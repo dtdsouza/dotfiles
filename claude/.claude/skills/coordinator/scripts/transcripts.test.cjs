@@ -25,6 +25,13 @@ const write = (dir, sid, records, folder = '-w-task') => {
 };
 
 describe('toEntries', () => {
+  test('shows the names of files sent from the dashboard, never their folder', () => {
+    const file = '/w/private/tasks/map/uploads/20261231-101112-a1b2c3-bug.png';
+    const [sent] = toEntries([user(`[via dashboard] look here [attached files: ${file}]`)]);
+    assert.deepEqual([sent.kind, sent.text, sent.files], ['me', 'look here', ['bug.png']]);
+    assert.deepEqual(toEntries([user(`[via dashboard] [attached files: ${file}]`)])[0].files, ['bug.png']);
+  });
+
   test('keeps the words of the user and the agent, and folds tools into named steps', () => {
     const entries = toEntries([user('Fix the map'), use('Read', { file_path: '/w/src/map.ts' }, 1), result('t1', 'SECRET FILE BODY', 2), use('Edit', { file_path: '/w/src/map.ts', new_string: 'SECRET EDIT' }, 5), result('t5', 'ok', 6), say('**Done.**', 9)]);
     assert.deepEqual(entries.map((e) => e.kind), ['me', 'work', 'agent']);
