@@ -28,6 +28,7 @@ const SHIMMER_MS = 2400;
 const CTX_HIGH_USED_PERCENT = 30;
 const CTX_CRITICAL_USED_PERCENT = 60;
 const NOTE_PREVIEW_CHARS = 220;
+const AGENTCTL_PATH = path.join(__dirname, 'agentctl.sh');
 const MODEL_FAMILIES = ['opus', 'sonnet', 'fable', 'haiku', 'gpt'];
 const SUFFIX_STATUS = { review: 'review', blocked: 'blocked', done: 'done' };
 
@@ -108,6 +109,7 @@ const buildItem = ({ meta, phase, notes, goal }, tab) => {
     win: tab ? tab.windowId : '-',
     pane: tab ? tab.id : '-',
     session: tab ? tab.session : meta.session,
+    harness: meta.harness || 'claude',
     model: meta.model,
     effort: meta.effort || '-',
     ctx: ctx ? ctx[1] : '',
@@ -270,7 +272,18 @@ const modelClass = (model) => {
   return family ? ` m-${family}` : '';
 };
 
-const jumpCommand = (a) => (a.win !== '-' ? `tmux select-window -t ${a.session}:${a.win}` : `cd ${a.where} && claude --resume ${a.id}`);
+// Outside the primary profile a bare `claude` would open the wrong account, so agentctl resumes it.
+const resumeCommand = (a) => {
+  if (a.harness === 'codex') return `cd ${a.where} && codex resume`;
+  if (a.profile === PRIMARY_PROFILE) return `cd ${a.where} && claude --resume ${a.id}`;
+  return `bash ${AGENTCTL_PATH} --profile ${a.profile} resume ${a.id}`;
+};
+const jumpCommand = (a) => (a.win !== '-' ? `tmux select-window -t ${a.session}:${a.win}` : resumeCommand(a));
+// Codex sessions are resumed by hand: `codex resume` asks which one.
+const resumeHref = (a) => {
+  if (a.harness === 'codex') return '';
+  return `tmuxjump://resume/${a.profile === PRIMARY_PROFILE ? '' : `${encodeURIComponent(a.profile)}/`}${encodeURIComponent(a.id)}`;
+};
 
 const trimNote = (note) => {
   const flat = note.replace(/\s+/g, ' ').trim();
@@ -356,7 +369,7 @@ const lanesHtml = (items, profiles, served, reviews = [], drafts = []) => {
 };
 
 const clientScript = (items, generatedAt, profiles = []) => `
-const ITEMS = ${JSON.stringify(Object.fromEntries(items.map((a) => [a.key, a]))).replace(/</g, '\\u003c')};
+const ITEMS = ${JSON.stringify(Object.fromEntries(items.map((a) => [a.key, { ...a, resume: { command: resumeCommand(a), href: resumeHref(a) } }]))).replace(/</g, '\\u003c')};
 const PROFILES = ${JSON.stringify(profiles.map((p, index) => ({ name: p.name, label: p.label, tone: Math.min(index, 1) }))).replace(/</g, '\\u003c')};
 const GENERATED_AT = ${JSON.stringify(generatedAt)};
 const GENERATED_MS = ${Date.now()};
@@ -375,8 +388,8 @@ function openDrawer(id) {
   const a = ITEMS[id]; if (!a) return;
   document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
   const live = a.win !== '-';
-  const jump = live ? 'tmux select-window -t ' + a.session + ':' + a.win : 'cd ' + a.where + ' && claude --resume ' + a.id;
-  const jumpHref = live ? 'tmuxjump://' + encodeURIComponent(a.session) + '/' + a.win : 'tmuxjump://resume/' + encodeURIComponent(a.id);
+  const jump = live ? 'tmux select-window -t ' + a.session + ':' + a.win : a.resume.command;
+  const jumpHref = live ? 'tmuxjump://' + encodeURIComponent(a.session) + '/' + a.win : a.resume.href;
   const ask = (a.status === 'review' || a.status === 'blocked') && a.summary ? '<div class="askbox ' + a.status + '">' + (a.summaryHtml || esc(a.summary)) + '</div>' : '';
   const files = a.files && a.files.length ? '<h5>Files</h5><div class="files">' + a.files.map(fileRowHtml).join('') + '</div>' : '';
   const livePane = window.dashboardDrawer ? window.dashboardDrawer(a) : '';
@@ -390,7 +403,7 @@ function openDrawer(id) {
       <span>Last active</span><span>\${a.activity ? (a.activity === 'now' ? 'now' : esc(a.activity) + ' ago') : a.closedAgo ? 'archived ' + esc(a.closedAgo) + ' ago, tab closed' : 'tab closed'}</span></div>
     <h5>Ledger notes</h5><div class="tl">\${a.notes.length ? a.notes.slice().reverse().map(([t, n]) => '<div><b>' + esc(t) + '</b>' + (a.notesHtml ? n : esc(n)) + '</div>').join('') : '<div>no notes yet</div>'}</div>
     \${a.snapshot.length && !livePane ? '<h5>Pane snapshot \\u00b7 ' + esc(GENERATED_AT) + '</h5><pre>' + a.snapshot.map(snapshotLine).join('\\n') + '</pre><div class="hint">Last lines of tmux capture-pane. A \\u276f line may be Claude\\'s grey suggestion, not text the worker typed.</div>' : ''}
-    \${jump ? '<div class="cmd desktop-only"><code>' + esc(jump) + '</code><button class="btn" data-copy="' + esc(jump) + '">Copy</button><a class="btn" href="' + esc(jumpHref) + '">' + (live ? 'Open in terminal' : 'Resume in terminal') + '</a></div>' : ''}\`;
+    \${jump ? '<div class="cmd desktop-only"><code>' + esc(jump) + '</code><button class="btn" data-copy="' + esc(jump) + '">Copy</button>' + (jumpHref ? '<a class="btn" href="' + esc(jumpHref) + '">' + (live ? 'Open in terminal' : 'Resume in terminal') + '</a>' : '') + '</div>' : ''}\`;
   document.body.classList.add('open');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
   if (window.dashboardDrawerOpened) window.dashboardDrawerOpened(a);

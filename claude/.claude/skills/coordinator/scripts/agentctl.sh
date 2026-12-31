@@ -7,7 +7,9 @@ SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 PRIMARY_PROFILE=twism
 # Every profile but the primary is a shell env file; the vars below are all it may set.
 PROFILE_VARS=(COORDINATOR_STATE_DIR COORDINATOR_DEFAULT_REPO AGENTCTL_LABEL AGENTCTL_SESSION AGENTCTL_HARNESS
-  AGENTCTL_ALLOWED_HARNESSES AGENTCTL_MODEL AGENTCTL_COORDINATOR_MODEL AGENTCTL_DENY_ROOTS AGENTCTL_KEEP_ENV AGENTCTL_FILE_ROOTS)
+  AGENTCTL_ALLOWED_HARNESSES AGENTCTL_MODEL AGENTCTL_COORDINATOR_MODEL AGENTCTL_DENY_ROOTS AGENTCTL_KEEP_ENV AGENTCTL_FILE_ROOTS
+  AGENTCTL_CLAUDE_CONFIG_DIR)
+CALLER_ENV_PROFILE="${AGENTCTL_PROFILE:-}"
 PROFILE="${AGENTCTL_PROFILE:-$PRIMARY_PROFILE}"
 if [[ ${1:-} == --profile ]]; then
   PROFILE="${2:-}"
@@ -32,6 +34,9 @@ fi
 HARNESS="${AGENTCTL_HARNESS:-claude}"
 ALLOWED_HARNESSES="${AGENTCTL_ALLOWED_HARNESSES:-$HARNESS}"
 PROFILE_SESSION="${AGENTCTL_SESSION:-}"
+# Each profile signs in with its own config folder; only the primary uses Claude's default one.
+CLAUDE_HOME=""
+if [[ $PROFILE != "$PRIMARY_PROFILE" ]]; then CLAUDE_HOME="${AGENTCTL_CLAUDE_CONFIG_DIR:-$HOME/.claude-$PROFILE}"; fi
 # An allowlist: every other env var is dropped from the profile's agents. Empty keeps everything.
 KEEP_ENV="${AGENTCTL_KEEP_ENV:-}"
 DENY_ROOTS="${AGENTCTL_DENY_ROOTS:-}"
@@ -58,7 +63,9 @@ NOTES_PER_TASK=5
 # reserves ~33k, so 150k leaves ~70k of conversation between compactions.
 COORDINATOR_COMPACT_WINDOW=150000
 COORDINATOR_ROLE="You are the coordinator session. The user hands you tasks and initiatives; you delegate each one to a worker Claude session in its own tmux tab and keep track of them in the agentctl ledger. Load the coordinator skill before acting on any request."
-CODEX_PLAYBOOK="$(dirname "$(dirname "$SCRIPT_PATH")")/CODEX.md"
+SCRIPTS_DIR="$(dirname "$SCRIPT_PATH")"
+CODEX_PLAYBOOK="$(dirname "$SCRIPTS_DIR")/CODEX.md"
+CLAUDE_PLAYBOOK="$(dirname "$SCRIPTS_DIR")/PERSONAL.md"
 
 usage() {
   cat <<'EOF'
@@ -87,8 +94,13 @@ Usage:
   agentctl.sh report <id> done|blocked|question|progress "<text>"
                                             a worker's report: noted in the ledger and typed into its coordinator
   agentctl.sh send <coordinator|task-id> <text>|--file <path> [--id <key>]
-                                            Personal Codex: submit/queue or durably hold for safe retry
-  agentctl.sh delivery status|retry          Personal outbox receipts or restart safe retries
+                                            Personal only: submit/queue or durably hold for safe retry
+  agentctl.sh tell <profile> <text>|--file <path> [--id <key>]
+                                            coordinators only: message another profile's coordinator; it arrives
+                                            as `[from the <your profile> coordinator] ...`
+  agentctl.sh delivery status|retry|resolve this profile's incoming messages: receipts, restart safe retries,
+                                            or settle an uncertain one (resolve <target> <id> submitted|discarded)
+  agentctl.sh claude [args...]              run Claude Code on this profile's own account, all args passed through
   agentctl.sh brief                         standing instructions + active tasks with recent notes
   agentctl.sh dashboard [--watch]           regenerate the status page once; --watch loops every 5 min
   agentctl.sh dashboard --serve             serve the page with actions on 127.0.0.1 (and keep the file fresh)
@@ -101,9 +113,10 @@ Usage:
                                             coordinator if missing, serve the dashboard if nothing does, list
                                             tasks whose tabs are gone (never resumes them), then attach to Twism
   agentctl.sh coordinator [--model <model>] [--effort <level>] [--name <session-name>]
-                          [--compact-window <tokens>]
+                          [--compact-window <tokens>] [--resume]
       Launches the coordinator in the default repo with a SessionStart hook that injects
       `brief` on startup, resume, /clear and compaction (compaction window default: 150000).
+      --resume continues the coordinator's previous conversation instead of starting a new one.
 EOF
 }
 
@@ -124,6 +137,35 @@ guard_primary_env() {
   [[ $PROFILE == "$PRIMARY_PROFILE" ]] || return 0
   [[ -z ${ANTHROPIC_BASE_URL:-} ]] || die "ANTHROPIC_BASE_URL is set; profile $PROFILE only runs on the Claude subscription"
   [[ -z ${CLAUDE_CONFIG_DIR:-} ]] || die "CLAUDE_CONFIG_DIR is set; profile $PROFILE only runs with the default ~/.claude"
+}
+
+# A login, key or endpoint left in the environment wins over the saved subscription login, so none may
+# reach Claude. The whole ANTHROPIC_ family goes: new members keep appearing.
+ROUTE_VARS='^(ANTHROPIC_.*|CLAUDE_CONFIG_DIR|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY|MANTLE|ANTHROPIC_AWS|ANTHROPIC_GOOGLE_CLOUD)|CLAUDE_CODE_OAUTH_.*|CLAUDE_CODE_CUSTOM_OAUTH_URL|CLAUDE_CODE_HOST_.*|CLAUDE_CODE_[A-Z_]*FILE_DESCRIPTOR)$'
+pin_claude_account() {
+  local name
+  while IFS= read -r name; do
+    if [[ $name =~ $ROUTE_VARS ]]; then unset "$name"; fi
+  done < <(compgen -e)
+  if [[ -n $CLAUDE_HOME ]]; then export CLAUDE_CONFIG_DIR="$CLAUDE_HOME"; fi
+}
+
+require_claude_home() {
+  [[ -z $CLAUDE_HOME || -d $CLAUDE_HOME ]] || die "$CLAUDE_HOME does not exist; run $SCRIPTS_DIR/personal-setup.sh install first"
+}
+
+# The only place that starts Claude: coordinator, worker, resume, `up` and the typed `claude`.
+launch_claude() {
+  require_claude_home
+  export PATH="$HOME/.local/bin:$PATH"
+  pin_claude_account
+  exec claude "$@"
+}
+
+# Claude's own messaging finds sessions by name, and names repeat between profiles. Outside the
+# primary profile a worker therefore gets no such tool, and `report` is its only way out.
+worker_claude_args() {
+  if [[ $PROFILE != "$PRIMARY_PROFILE" ]]; then printf '%s\n' '--disallowedTools=SendMessage,ListAgents'; fi
 }
 
 guard_dir() {
@@ -200,6 +242,47 @@ tag_task_pane() {
   tmux set-option -p -t "$1" @agentctl-task "$2" \; set-option -p -t "$1" @agentctl-profile "$PROFILE"
 }
 
+# The pane this command runs in, found through its parent processes: TMUX_PANE alone can be stale.
+caller_pane() {
+  local pid=$$ panes pane
+  panes="$(tmux list-panes -a -F '#{pane_pid} #{pane_id}' 2>/dev/null)" || return 0
+  while [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)); do
+    pane="$(awk -v pid="$pid" '$1 == pid { print $2; exit }' <<<"$panes")"
+    if [[ -n $pane ]]; then
+      printf '%s' "$pane"
+      return 0
+    fi
+    pid="$(ps -o ppid= -p "$pid" | tr -d ' ')"
+  done
+}
+
+pane_field() { tmux display-message -p -t "$1" "$2" 2>/dev/null || true; }
+
+# A tab of one profile must not write to another one, also when both have a task with the same id.
+refuse_other_profile() {
+  local pane owner=""
+  pane="$(caller_pane)"
+  pane="${pane:-${TMUX_PANE:-}}"
+  if [[ -n $pane ]]; then owner="$(pane_field "$pane" '#{@agentctl-profile}')"; fi
+  owner="${owner:-$CALLER_ENV_PROFILE}"
+  [[ -z $owner || $owner == "$PROFILE" ]] ||
+    die "this tab belongs to profile $owner, so it can't $1 in profile $PROFILE; nothing was written or sent"
+}
+
+# Prints the profile whose coordinator runs this command; nothing for a worker or any other tab.
+caller_coordinator_profile() {
+  local pane role task profile
+  pane="$(caller_pane)"
+  [[ -n $pane ]] || return 0
+  IFS='|' read -r role task profile <<<"$(pane_field "$pane" '#{@agentctl-role}|#{@agentctl-task}|#{@agentctl-profile}')"
+  [[ -z $task ]] || return 0
+  if [[ $role == coordinator ]]; then
+    printf '%s' "${profile:-$PRIMARY_PROFILE}"
+  elif [[ -z $role && ${profile:-$PRIMARY_PROFILE} == "$PRIMARY_PROFILE" && $pane == "$(PROFILE=$PRIMARY_PROFILE find_coordinator_pane)" ]]; then
+    printf '%s' "$PRIMARY_PROFILE"
+  fi
+}
+
 caller_session() {
   if [[ -n ${TMUX_PANE:-} ]]; then
     tmux display-message -p -t "$TMUX_PANE" '#{session_name}'
@@ -224,7 +307,7 @@ update_meta() {
 
 worker_footer() {
   local coordinator="$1" id="$2"
-  if [[ $HARNESS != claude ]]; then
+  if [[ $PROFILE != "$PRIMARY_PROFILE" ]]; then
     cat <<EOF
 
 ---
@@ -234,6 +317,8 @@ worker_footer() {
   \`$(self_command) report $id done|blocked|question|progress "<1-3 lines with links and file paths>"\`.
   It notes the ledger and types the report into the coordinator's prompt. Run it on its own, never
   chained with other commands: only that exact form may leave the sandbox to reach the coordinator.
+- That command is your only way to report. Never message another session by name, and never report to
+  another profile, even when it has a task or a coordinator with the same name.
 - The coordinator owns this tmux tab's name; don't rename it.
 EOF
     return
@@ -286,9 +371,13 @@ cmd_spawn() {
   done
   [[ -n $name ]] || die "--name is required"
   [[ -f $brief ]] || die "--brief must point to an existing file"
+  if [[ -z $coordinator && $PROFILE != "$PRIMARY_PROFILE" ]]; then coordinator=coordinator; fi
   [[ -n $coordinator ]] || die "--coordinator is required (your own ListAgents name)"
   harness_allowed "$harness" || die "harness $harness is not allowed for profile $PROFILE (allowed: $ALLOWED_HARNESSES)"
-  [[ $harness == claude ]] && guard_primary_env
+  if [[ $harness == claude ]]; then
+    guard_primary_env
+    require_claude_home
+  fi
   if [[ -z $model ]]; then
     model="${AGENTCTL_MODEL:-}"
     [[ -n $model || $harness != claude ]] || model=sonnet
@@ -406,13 +495,15 @@ cmd_run() {
     if [[ -n $effort ]]; then args+=(-c "model_reasoning_effort=\"$(codex_effort "$effort")\""); fi
     codex "${args[@]}" "$prompt" || true
   else
-    local args=(-n "$id" --model "$model")
+    local args=()
+    mapfile -t args < <(worker_claude_args)
+    args+=(-n "$id" --model "$model")
     if [[ -n $effort ]]; then args+=(--effort "$effort"); fi
     if [[ -n $permission_mode ]]; then args+=(--permission-mode "$permission_mode"); fi
-    claude "${args[@]}" "$prompt" || true
+    (launch_claude "${args[@]}" "$prompt") || true
   fi
   set_phase exited
-  echo "[agentctl] claude exited; shell left open in $workdir"
+  echo "[agentctl] $harness exited; shell left open in $workdir"
   exec "${SHELL:-bash}" -i
 }
 
@@ -517,6 +608,7 @@ cmd_ls() {
 
 cmd_note() {
   (($# >= 2)) || die 'usage: note <id> "<text>" | note --standing "<text>"'
+  refuse_other_profile note
   local target="$1" file
   shift
   if [[ $target == --standing ]]; then
@@ -532,6 +624,7 @@ cmd_note() {
 
 cmd_done() {
   (($# >= 1)) || die 'usage: done <id> ["<summary>"]'
+  refuse_other_profile done
   local id="$1" task_dir name
   task_dir="$(require_task "$id")"
   shift
@@ -551,6 +644,7 @@ cmd_report() {
   local id="$1" kind="$2" task_dir text
   shift 2
   [[ $kind =~ ^(done|blocked|question|progress)$ ]] || die "report kind must be done|blocked|question|progress, not '$kind'"
+  refuse_other_profile report
   task_dir="$(require_task "$id")"
   text="$*"
   # Inside Codex's sandbox a chained command can reach neither tmux nor the ledger; refuse before
@@ -568,9 +662,14 @@ cmd_report() {
 # in the background and never fails the worker's command.
 deliver_report() {
   local sender message="$1"
-  if [[ $PROFILE == personal && $HARNESS == codex ]]; then
-    node "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" send "$STATE_DIR" "$PROFILE_SESSION" coordinator "$message"
-    return
+  if [[ $PROFILE != "$PRIMARY_PROFILE" ]]; then
+    local status=0
+    node "$SCRIPTS_DIR/delivery-cli.cjs" send "$STATE_DIR" "$PROFILE" coordinator "$message" || status=$?
+    if ((status == NO_COORDINATOR_STATUS)); then
+      echo "noted in the ledger; the $PROFILE coordinator is not running and reads the ledger when it starts"
+      return 0
+    fi
+    return "$status"
   fi
   sender="$(dirname "$SCRIPT_PATH")/coordinator-send.cjs"
   if node "$sender" "$PRIMARY_STATE_DIR" "$PROFILE" "$message"; then
@@ -589,6 +688,55 @@ deliver_report() {
   else
     echo "noted in the ledger; the coordinator didn't get it (it reads the ledger brief on its next reset)"
   fi
+}
+
+# What delivery-cli.cjs exits with when the receiving coordinator has no pane.
+NO_COORDINATOR_STATUS=4
+
+cmd_send() {
+  [[ $PROFILE != "$PRIMARY_PROFILE" ]] || die "send is for profiles other than $PRIMARY_PROFILE; to reach another coordinator use tell"
+  (($# >= 2)) || die 'usage: send <coordinator|task-id> <text>|--file <path> [--id <key>]'
+  refuse_other_profile send
+  node "$SCRIPTS_DIR/delivery-cli.cjs" send "$STATE_DIR" "$PROFILE" "$@"
+}
+
+# The receiver's ledger holds the queue, so everything typed into one coordinator goes through one lock.
+incoming_state_dir() {
+  if [[ $PROFILE == "$PRIMARY_PROFILE" ]]; then printf '%s' "$PRIMARY_STATE_DIR"; else printf '%s' "$STATE_DIR"; fi
+}
+
+cmd_tell() {
+  (($# >= 2)) || die 'usage: tell <profile> <text>|--file <path> [--id <key>]'
+  local target="$1" from
+  shift
+  from="$(caller_coordinator_profile)"
+  [[ -n $from ]] || die "only a coordinator's own tab can use tell; a worker reports with: report <id> done|blocked|question|progress \"<text>\""
+  [[ $from == "$PROFILE" ]] || die "this tab is the $from coordinator; run tell without --profile $PROFILE"
+  [[ $target != "$from" ]] || die "you are the $from coordinator; name the other profile"
+  bash "$SCRIPT_PATH" --profile "$target" _peer "$from" "$@"
+}
+
+# The receiving half of `tell`, run with the receiver's profile. It checks the sender again because
+# nothing stops a worker from calling it directly.
+cmd_peer() {
+  local from="$1" pane
+  shift
+  [[ $(caller_coordinator_profile) == "$from" && $from != "$PROFILE" ]] || die "only another profile's coordinator can message the $PROFILE coordinator"
+  pane="$(find_coordinator_pane)"
+  [[ -n $pane ]] || die "the $PROFILE coordinator is not running; nothing was sent"
+  node "$SCRIPTS_DIR/delivery-cli.cjs" peer "$(incoming_state_dir)" "$PROFILE" "$pane" "$from" "$@"
+}
+
+cmd_delivery() {
+  local action="${1:-}"
+  case "$action" in
+    status) node "$SCRIPTS_DIR/delivery-cli.cjs" status "$(incoming_state_dir)" ;;
+    retry) node "$SCRIPTS_DIR/delivery-cli.cjs" schedule "$(incoming_state_dir)" ;;
+    resolve)
+      (($# == 4)) || die 'usage: delivery resolve <target> <id> submitted|discarded'
+      node "$SCRIPTS_DIR/delivery-cli.cjs" resolve "$(incoming_state_dir)" "$2" "$3" "$4" ;;
+    *) die 'usage: delivery status|retry|resolve' ;;
+  esac
 }
 
 dashboard_serving() {
@@ -642,8 +790,9 @@ cmd_dashboard() {
 
 cmd_resume() {
   (($# == 1)) || die "usage: resume <id>"
-  local id="$1" task_dir workdir
-  export PATH="$HOME/.local/bin:$PATH"
+  local id="$1" task_dir workdir session="resume-$1" env_args=()
+  guard_primary_env
+  require_claude_home
   task_dir="$(require_task "$id")"
   [[ $(jq -r '.harness // "claude"' "$task_dir/meta.json") == claude ]] || die "resume only handles Claude tasks for now; run \`codex resume\` in the task's workdir"
   load_tabs
@@ -656,7 +805,21 @@ cmd_resume() {
     [[ -t 0 ]] && read -rp "press enter to close"
     exit 1
   fi
-  exec tmux new-session -A -s "resume-$id" -c "$workdir" "claude --resume $(printf %q "$id")"
+  [[ $PROFILE == "$PRIMARY_PROFILE" ]] || session="resume-$PROFILE-$id"
+  mapfile -t env_args < <(passthrough_env_args)
+  exec tmux new-session -A -s "$session" -c "$workdir" "${env_args[@]}" -e "AGENTCTL_PROFILE=$PROFILE" -e "AGENT_PROFILE=$PROFILE" \
+    "bash $(printf %q "$SCRIPT_PATH") --profile $PROFILE _resume $(printf %q "$id")"
+}
+
+# Runs inside the resumed tab. The tag makes it the task's own tab again, for `ls` and for messages.
+cmd_resume_here() {
+  local id="$1" args=()
+  if [[ -n ${TMUX_PANE:-} ]]; then tag_task_pane "$TMUX_PANE" "$id"; fi
+  printf 'running\n' >"$TASKS_DIR/$id/phase" 2>/dev/null || true
+  mapfile -t args < <(worker_claude_args)
+  (launch_claude "${args[@]}" --resume "$id") || true
+  printf 'exited\n' >"$TASKS_DIR/$id/phase" 2>/dev/null || true
+  exec "${SHELL:-bash}" -i
 }
 
 cmd_adopt_tabs() {
@@ -743,9 +906,9 @@ cmd_brief() {
 
 coordinator_settings() {
   local compact_window="$1"
-  jq -n --arg hook "bash $(printf %q "$SCRIPT_PATH") brief --hook" --argjson window "$compact_window" \
+  jq -n --arg hook "bash $(printf %q "$SCRIPT_PATH") --profile $PROFILE brief --hook" --argjson window "$compact_window" \
     '{autoCompactWindow: $window,
-      hooks: {SessionStart: [{matcher: "startup|resume|clear|compact",
+      hooks: {SessionStart: [{matcher: "startup|resume|clear|compact|fork",
                               hooks: [{type: "command", command: $hook}]}]}}'
 }
 
@@ -777,19 +940,35 @@ codex_coordinator_prompt() {
   render_brief startup
 }
 
+# In the system prompt the playbook also survives /clear and compaction; the ledger comes from the hook.
+claude_coordinator_role() {
+  if [[ $PROFILE == "$PRIMARY_PROFILE" ]]; then
+    printf '%s' "$COORDINATOR_ROLE"
+    return
+  fi
+  printf '%s\n\n' "You are the coordinator session of the ${AGENTCTL_LABEL:-$PROFILE} profile. The user hands you tasks; you delegate each one to a worker Claude session in its own tmux tab and keep track of them in the agentctl ledger. Run every agentctl command as \`$(self_command) <command>\`. Your playbook follows."
+  awk 'NR == 1 && $0 == "---" { front = 1; next } front && $0 == "---" { front = 0; next } !front' "$CLAUDE_PLAYBOOK"
+}
+
 cmd_coordinator() {
-  local model="${AGENTCTL_COORDINATOR_MODEL:-}" effort="" name="coordinator" compact_window="$COORDINATOR_COMPACT_WINDOW"
+  local model="${AGENTCTL_COORDINATOR_MODEL:-}" effort="" name="coordinator" compact_window="$COORDINATOR_COMPACT_WINDOW" resume=false
   while (($#)); do
     case "$1" in
       --model) model="$2"; shift 2 ;;
       --effort) effort="$2"; shift 2 ;;
       --name) name="$2"; shift 2 ;;
       --compact-window) compact_window="$2"; shift 2 ;;
+      --resume) resume=true; shift ;;
       *) die "unknown coordinator option: $1" ;;
     esac
   done
-  [[ $HARNESS == claude ]] && guard_primary_env
-  export PATH="$HOME/.local/bin:$PATH"
+  if [[ $HARNESS == claude ]]; then
+    guard_primary_env
+    require_claude_home
+  elif $resume; then
+    die "--resume only handles Claude coordinators"
+  fi
+  export PATH="$HOME/.local/bin:$PATH" AGENT_PROFILE="$PROFILE" AGENTCTL_PROFILE="$PROFILE"
   if [[ -n ${TMUX_PANE:-} ]]; then
     name_window "$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}')" "$name"
     mark_coordinator_pane "$TMUX_PANE"
@@ -811,10 +990,11 @@ cmd_coordinator() {
     exec codex "${codex_args[@]}" "$prompt"
   fi
   model="${model:-opus}"
-  local args=(-n "$name" --model "$model" --append-system-prompt "$COORDINATOR_ROLE"
+  local args=(-n "$name" --model "$model" --append-system-prompt "$(claude_coordinator_role)"
     --settings "$(coordinator_settings "$compact_window")")
   if [[ -n $effort ]]; then args+=(--effort "$effort"); fi
-  exec claude "${args[@]}"
+  if $resume; then args+=(--resume "$name"); fi
+  launch_claude "${args[@]}"
 }
 
 profile_names() {
@@ -838,18 +1018,18 @@ other_profile_sessions() {
 # the primary an unmarked window named `coordinator` outside every other profile's session, the same
 # rule the dashboard uses.
 find_coordinator_pane() {
-  local pane session window role profile others
+  local pane session window role profile task others
   others=" $(other_profile_sessions | tr '\n' ' ') "
   local fallback=""
-  while IFS='|' read -r pane session window role profile; do
+  while IFS='|' read -r pane session role profile task window; do
     if [[ $role == coordinator && ${profile:-$PRIMARY_PROFILE} == "$PROFILE" ]]; then
       printf '%s' "$pane"
       return 0
     fi
-    if [[ -z $fallback && $PROFILE == "$PRIMARY_PROFILE" && -z $role && $window == coordinator && $others != *" $session "* ]]; then
+    if [[ -z $fallback && $PROFILE == "$PRIMARY_PROFILE" && -z $role && -z $task && ${profile:-$PRIMARY_PROFILE} == "$PROFILE" && $window == coordinator && $others != *" $session "* ]]; then
       fallback="$pane"
     fi
-  done < <(tmux list-panes -a -F '#{pane_id}|#{session_name}|#{window_name}|#{@agentctl-role}|#{@agentctl-profile}' 2>/dev/null)
+  done < <(tmux list-panes -a -F '#{pane_id}|#{session_name}|#{@agentctl-role}|#{@agentctl-profile}|#{@agentctl-task}|#{window_name}' 2>/dev/null)
   printf '%s' "$fallback"
 }
 
@@ -899,6 +1079,7 @@ cmd_up_profile() {
       done < <(task_dirs false)
     fi
     session="${session:-$PROFILE}"
+    if [[ $HARNESS == claude ]]; then require_claude_home; fi
     local command="bash $(printf %q "$SCRIPT_PATH") --profile $PROFILE coordinator"
     if tmux has-session -t "=$session" 2>/dev/null; then
       tmux new-window -d -t "=$session:" -n coordinator -c "$DEFAULT_REPO" "${env_args[@]}" "$command"
@@ -921,6 +1102,7 @@ cmd_up() {
   local attach=true output twism_session name
   [[ ${1:-} == --no-attach ]] && attach=false
   [[ $PROFILE == "$PRIMARY_PROFILE" ]] || die "up starts every profile; run it without --profile"
+  guard_primary_env
   output="$(cmd_up_profile)"
   grep -v '^session=' <<<"$output"
   twism_session="$(sed -n 's/^session=//p' <<<"$output")"
@@ -948,23 +1130,15 @@ main() {
     note) cmd_note "$@" ;;
     done) cmd_done "$@" ;;
     report) cmd_report "$@" ;;
-    send)
-      [[ $PROFILE == personal && $HARNESS == codex ]] || die "send currently supports Personal Codex only"
-      (($# >= 2)) || die 'usage: send <coordinator|task-id> <text>|--file <path> [--id <key>]'
-      node "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" send "$STATE_DIR" "$PROFILE_SESSION" "$@" ;;
-    delivery)
-      [[ $PROFILE == personal && $HARNESS == codex ]] || die "delivery currently supports Personal Codex only"
-      case "${1:-}" in
-        status) node "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" status "$STATE_DIR" "$PROFILE_SESSION" ;;
-        resolve)
-          (($# == 4)) || die 'usage: delivery resolve <target> <id> submitted|discarded'
-          node "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" resolve "$STATE_DIR" "$PROFILE_SESSION" "$2" "$3" "$4" ;;
-        retry) node -e 'require(process.argv[1]).schedule(process.argv[2],process.argv[3])' "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" "$STATE_DIR" "$PROFILE_SESSION" ;;
-        *) die 'usage: delivery status|retry|resolve' ;;
-      esac ;;
+    send) cmd_send "$@" ;;
+    tell) cmd_tell "$@" ;;
+    _peer) cmd_peer "$@" ;;
+    delivery) cmd_delivery "$@" ;;
+    claude) launch_claude "$@" ;;
     brief) cmd_brief "$@" ;;
     dashboard) cmd_dashboard "$@" ;;
     resume) cmd_resume "$@" ;;
+    _resume) cmd_resume_here "$@" ;;
     adopt-tabs) cmd_adopt_tabs "$@" ;;
     install-jump-handler) cmd_install_jump_handler ;;
     up) cmd_up "$@" ;;

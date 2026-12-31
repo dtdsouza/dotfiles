@@ -113,6 +113,8 @@ after(() => {
   try {
     tmux('kill-server');
   } catch {}
+  // A report left pending keeps a retry process alive until its ledger is gone.
+  fs.rmSync(env.root, { recursive: true, force: true, maxRetries: 3 });
 });
 
 describe('spawn guards', () => {

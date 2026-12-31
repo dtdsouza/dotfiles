@@ -130,7 +130,7 @@ alias vim=nvim
 alias second-brain='cd ~/workspace/github/second-brain'
 
 # Work secrets and overrides stay out of the personal agent profile (tmux session `personal`, set by
-# `agentctl.sh --profile personal coordinator`), so its Codex tabs never see Twism tokens.
+# `agentctl.sh --profile personal coordinator`), so its tabs never see Twism tokens.
 if [[ ${AGENT_PROFILE:-} != personal ]]; then
   # zsh_secrets (machine-local, untracked): secret exports live here, e.g. VAULT_ADDR / VAULT_TOKEN
   [ -f ~/.zsh_secrets ] && source ~/.zsh_secrets
@@ -138,3 +138,6 @@ if [[ ${AGENT_PROFILE:-} != personal ]]; then
   # machine-local overrides (untracked): work-specific aliases and functions, e.g. labs-claude
   [ -f ~/.zshrc.local ] && source ~/.zshrc.local
 fi
+
+# `claude` asks which account to use (Twism or Personal); claude-twism and claude-personal don't ask.
+[ -f ~/.claude/skills/coordinator/scripts/claude-profiles.zsh ] && source ~/.claude/skills/coordinator/scripts/claude-profiles.zsh

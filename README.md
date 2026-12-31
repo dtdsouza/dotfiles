@@ -29,6 +29,13 @@ exec zsh
 `install.sh` requires GNU Stow (`sudo apt-get install stow` or `brew install stow`).
 Neovim plugins install themselves via lazy.nvim on first `nvim` launch.
 
+## Two Claude accounts
+
+`claude` in a terminal asks which account to use, Twism (`~/.claude`) or Personal (`~/.claude-personal`);
+`claude-twism` and `claude-personal` skip the question. Scripts and `claude -p` are not asked. Set the
+Personal side up with `claude/.claude/skills/coordinator/scripts/personal-setup.sh install`, then log in
+once with `claude-personal`.
+
 ## Secrets & machine-local config (never committed)
 
 Real secrets and non-portable config live in files under `$HOME` that are **git-ignored**
