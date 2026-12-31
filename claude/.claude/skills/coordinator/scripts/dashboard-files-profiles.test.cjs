@@ -98,14 +98,23 @@ describe('attribution stays inside the note profile roots', () => {
   });
 });
 
+// What the Details drawer loads for each task.
+const taskDetails = async (server, keys) => {
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Cookie: `${COOKIE}=${KEY}` };
+  const page = await (await fetch(`${base}/`, { headers })).text();
+  const token = page.match(/const CSRF = "([^"]+)"/)[1];
+  const read = async (key) => [key, await (await fetch(`${base}/api/task?id=${encodeURIComponent(key)}`, { headers: { ...headers, 'X-Dashboard-Token': token } })).json()];
+  return Object.fromEntries(await Promise.all(keys.map(read)));
+};
+
 describe('note links on the served page', () => {
   test('a card links only paths under its own profile roots', async () => {
     const world = buildWorld({ twismNote: 'mine TWISM_FILE, theirs PERSONAL_FILE', personalNote: 'mine PERSONAL_FILE, theirs TWISM_FILE' });
     const server = createDashboardServer({ stateDir: world.profiles[0].stateDir, profiles: world.profiles, key: KEY, files: { policy: world.policy, signer: createSigner(), index: world.index } });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
-      const page = await (await fetch(`http://127.0.0.1:${server.address().port}/`, { headers: { Cookie: `${COOKIE}=${KEY}` } })).text();
-      const items = JSON.parse(page.match(/const ITEMS = (\{.*\});\n/)[1].replace(/\\u003c/g, '<'));
+      const items = await taskDetails(server, ['twism-task', 'personal/codex-task']);
       const links = (key) => (items[key].notes[0][1].match(/class="flink"/g) || []).length;
       assert.equal(links('twism-task'), 1);
       assert.equal(links('personal/codex-task'), 1);
@@ -219,8 +228,7 @@ describe('Files page profile filter', () => {
   });
 
   test('task drawers still list only their own task files', async () => {
-    const page = await (await fetch(`http://127.0.0.1:${server.address().port}/`, { headers: { Cookie: `${COOKIE}=${KEY}` } })).text();
-    const items = JSON.parse(page.match(/const ITEMS = (\{.*\});\n/)[1].replace(/\\u003c/g, '<'));
+    const items = await taskDetails(server, ['twism-task', 'personal/codex-task']);
     assert.deepEqual(items['twism-task'].files.map((f) => f.name), ['report.html']);
     assert.deepEqual(items['personal/codex-task'].files.map((f) => f.name), ['personal.html']);
   });

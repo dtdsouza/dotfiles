@@ -7,3 +7,14 @@ function pollWhileVisible(read, everyMs) {
   document.addEventListener('visibilitychange', readIfShown);
   return () => { clearInterval(timer); document.removeEventListener('visibilitychange', readIfShown); };
 }
+
+// The server's answer, or an error to show. err.reload: only a new page can go on, because the key
+// or the token of this one is not accepted any more. err.offline: there was no answer at all.
+async function jsonAnswer(request) {
+  const res = await request.catch(() => { throw Object.assign(new Error('The dashboard does not answer.'), { offline: true }); });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok && data.ok) return data;
+  if (res.status === 401 || (res.status === 403 && data.reload)) throw Object.assign(new Error('The dashboard server restarted: reload the page.'), { reload: true });
+  throw new Error(data.error || 'Request failed (HTTP ' + res.status + ').');
+}
+const getJson = (path) => jsonAnswer(fetch(path, { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Dashboard-Token': CSRF } }));

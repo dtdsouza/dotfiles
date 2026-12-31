@@ -34,3 +34,26 @@ describe('pollWhileVisible', () => {
     assert.deepEqual([cleared.length, listeners.size], [1, 0]);
   });
 });
+
+describe('getJson', () => {
+  const answer = (status, body) => load({ fetch: async (path, options) => ({ path, options, status, ok: status < 300, json: async () => { if (body === undefined) throw new Error('not JSON'); return body; } }) })('getJson');
+  test('returns the data of a good answer', async () => {
+    assert.equal((await answer(200, { ok: true, n: 1 })('/api/x')).n, 1);
+  });
+
+  for (const [name, status, body] of [['a missing key', 401, { ok: false, error: 'x' }], ['a token from before a restart', 403, { ok: false, error: 'x', reload: true }]]) {
+    test(`${name} means the page must be reloaded`, async () => {
+      await assert.rejects(answer(status, body)('/api/x'), (err) => err.reload === true && /reload the page/.test(err.message));
+    });
+  }
+
+  test('other failures keep the server words, or name the status', async () => {
+    await assert.rejects(answer(403, { ok: false, error: 'Cross-site request refused.' })('/api/x'), (err) => !err.reload && err.message === 'Cross-site request refused.');
+    await assert.rejects(answer(500)('/api/x'), /HTTP 500/);
+  });
+
+  test('no answer at all is marked as offline', async () => {
+    const getJson = load({ fetch: async () => { throw new TypeError('Failed to fetch'); } })('getJson');
+    await assert.rejects(getJson('/api/x'), (err) => err.offline === true && !err.reload);
+  });
+});

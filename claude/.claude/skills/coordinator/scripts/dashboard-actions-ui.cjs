@@ -130,6 +130,7 @@ function startPeek(id) {
   refreshPeek();
   peekTimer = setInterval(() => { if (!document.hidden) refreshPeek(); }, ${PEEK_POLL_MS});
 }
+window.readTaskDetails = (key) => getJson('/api/task?id=' + encodeURIComponent(key));
 window.dashboardDrawer = (a) => REPLYABLE.has(a.id)
   ? peekBoxHtml(a.id)
     + '<form class="reply" data-reply="' + esc(a.id) + '" autocomplete="off"><input name="text" maxlength="2000" placeholder="Reply to this worker" aria-label="Reply to ' + esc(a.id) + '" enterkeyhint="send"><button class="btn" type="submit">Send</button></form>'

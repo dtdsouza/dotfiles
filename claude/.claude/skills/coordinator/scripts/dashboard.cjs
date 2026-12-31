@@ -61,6 +61,8 @@ const readTasks = (tasksDir) => {
   });
 };
 
+const readNotes = (stateDir, id) => parseNotes(readText(path.join(stateDir, 'tasks', id, 'notes.md')));
+
 const plainMarkdown = (text) => text.replace(/\*\*|__|`/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ').trim();
 
 const parseGoal = (brief) => {
@@ -393,8 +395,9 @@ const lanesHtml = (items, profiles, served, reviews = [], drafts = []) => {
     .join('');
 };
 
-// Only the file:// copy carries terminal text; the served page reads it live, one pane at a time.
-const clientItems = (items, served) => Object.fromEntries(items.map(({ snapshot, ...a }) => [a.key, { ...a, ...(served ? {} : { snapshot }), resume: { command: resumeCommand(a), href: resumeHref(a) } }]));
+// Only the file:// copy carries everything: the served page reads terminal text live and loads a
+// task's notes and files when its drawer opens.
+const clientItems = (items, served) => Object.fromEntries(items.map(({ snapshot, notes, summary, ...a }) => [a.key, { ...a, ...(served ? {} : { snapshot, notes, summary }), resume: { command: resumeCommand(a), href: resumeHref(a) } }]));
 
 const clientScript = (items, generatedAt, profiles = [], served = null) => `
 const ITEMS = ${JSON.stringify(clientItems(items, served)).replace(/</g, '\\u003c')};
@@ -414,32 +417,46 @@ const terminalLinkHtml = (a, look) => {
   const href = live ? 'tmuxjump://' + encodeURIComponent(a.session) + '/' + a.win : a.resume.href;
   return href ? '<a class="' + look + ' desktop-only" href="' + esc(href) + '">' + (live ? 'Open in terminal' : 'Resume in terminal') + '</a>' : '';
 };
-function openDrawer(id) {
-  if (id.startsWith('review/')) { if (window.openReviewDrawer) window.openReviewDrawer(id); return; }
-  if (id.startsWith('draft/')) { if (window.openDraftDrawer) window.openDraftDrawer(id); return; }
-  const a = ITEMS[id]; if (!a) return;
-  document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
+// more: the notes and files. The file:// copy has them in ITEMS; the served page loads them.
+function drawerHtml(a, more) {
   const live = a.win !== '-';
   const jump = live ? 'tmux select-window -t ' + a.session + ':' + a.win : a.resume.command;
-  const ask = (a.status === 'review' || a.status === 'blocked') && a.summary ? '<div class="askbox ' + a.status + '">' + (a.summaryHtml || esc(a.summary)) + '</div>' : '';
-  const files = a.files && a.files.length ? '<h5>Files</h5><div class="files">' + a.files.map(fileRowHtml).join('') + '</div>' : '';
-  const livePane = window.dashboardDrawer ? window.dashboardDrawer(a) : '';
-  drawer.innerHTML = \`
+  const ask = (a.status === 'review' || a.status === 'blocked') && more.summary ? '<div class="askbox ' + a.status + '">' + (more.summaryHtml || esc(more.summary)) + '</div>' : '';
+  const files = more.files && more.files.length ? '<h5>Files</h5><div class="files">' + more.files.map(fileRowHtml).join('') + '</div>' : '';
+  const notes = more.error ? '<div class="askbox blocked">' + esc(more.error) + '</div>' : !more.notes ? '<div class="hint" role="status">Loading\u2026</div>'
+    : '<div class="tl">' + (more.notes.length ? more.notes.slice().reverse().map(([t, n]) => '<div><b>' + esc(t) + '</b>' + (more.notesHtml ? n : esc(n)) + '</div>').join('') : '<div>no notes yet</div>') + '</div>';
+  return \`
     <div class="dhead"><span class="pill"><span class="dot s-\${a.status}"></span>\${LABEL[a.status]}\${a.win !== '-' ? ' \\u00b7 ' + esc(a.win) + ' \\u00b7 ' + esc(a.pane) : ''}</span><button class="x" title="Close (Esc)">\\u2715</button></div>
     <h2>\${esc(a.tab)}</h2>\${a.goal ? '<div class="goal">' + esc(a.goal) + '</div>' : ''}\${ask}
-    \${a.flags.map((f) => '<div class="askbox flag">\\u26a0 ' + esc(f) + '</div>').join('')}\${files}\${livePane}
+    \${a.flags.map((f) => '<div class="askbox flag">\\u26a0 ' + esc(f) + '</div>').join('')}\${files}
     <div class="kv"><span>Task id</span><span>\${esc(a.id)}</span>\${(a.tickets || []).length ? '<span>Tickets</span><span>' + a.tickets.map((k) => '<a class="tag jira" href="' + esc(JIRA_BROWSE + k) + '" target="_blank" rel="noopener noreferrer">' + esc(k) + '</a>').join(' ') + '</span>' : ''}<span>Workdir</span><span>\${esc(a.where)}</span>
       <span>Model</span><span>\${esc(a.model)}/\${esc(a.effort)}</span>\${a.ctxMeter ? '<span>Context</span><span>' + a.ctxMeter + '</span>' : ''}
       <span>Phase</span><span>\${esc(a.phase || '-')}</span><span>Since</span><span>\${esc(a.since)}</span>
       <span>Last active</span><span>\${a.activity ? (a.activity === 'now' ? 'now' : esc(a.activity) + ' ago') : a.closedAgo ? 'archived ' + esc(a.closedAgo) + ' ago, tab closed' : 'tab closed'}</span></div>
-    <h5>Ledger notes</h5><div class="tl">\${a.notes.length ? a.notes.slice().reverse().map(([t, n]) => '<div><b>' + esc(t) + '</b>' + (a.notesHtml ? n : esc(n)) + '</div>').join('') : '<div>no notes yet</div>'}</div>
+    <h5>Ledger notes</h5>\${notes}
     \${(a.snapshot || []).length ? '<h5>Pane snapshot \\u00b7 ' + esc(GENERATED_AT) + '</h5><pre>' + a.snapshot.map(snapshotLine).join('\\n') + '</pre><div class="hint">Last lines of tmux capture-pane. A \\u276f line may be Claude\\'s grey suggestion, not text the worker typed.</div>' : ''}
     \${jump ? '<div class="cmd desktop-only"><code>' + esc(jump) + '</code><button class="btn" data-copy="' + esc(jump) + '">Copy</button>' + terminalLinkHtml(a, 'btn') + '</div>' : ''}\`;
+}
+let drawerTurn = 0;
+function openDrawer(id) {
+  drawerTurn += 1;
+  if (id.startsWith('review/')) { if (window.openReviewDrawer) window.openReviewDrawer(id); return; }
+  if (id.startsWith('draft/')) { if (window.openDraftDrawer) window.openDraftDrawer(id); return; }
+  const a = ITEMS[id]; if (!a) return;
+  document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
+  drawer.innerHTML = drawerHtml(a, a);
   document.body.classList.add('open');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
   if (window.dashboardDrawerOpened) window.dashboardDrawerOpened(a);
+  if (window.readTaskDetails) loadDetails(a, drawerTurn);
+}
+// The answer counts only while the same opening of the drawer is still on screen.
+async function loadDetails(a, turn) {
+  const more = await window.readTaskDetails(a.key).catch((err) => ({ error: err.message }));
+  if (turn === drawerTurn) drawer.innerHTML = drawerHtml(a, more);
 }
 function closeDrawer() {
+  drawerTurn += 1;
   if (window.dashboardDrawerClosed) window.dashboardDrawerClosed();
   document.body.classList.remove('open');
   document.querySelectorAll('.card.sel').forEach((c) => c.classList.remove('sel'));
@@ -605,7 +622,7 @@ const writePage = (stateDir, out, options = {}) => {
   }
 };
 
-module.exports = { DEFAULT_PORT, css, parseGoal, buildItem, collectItems, collectProfileItems, boardParts, render, writePage };
+module.exports = { DEFAULT_PORT, css, parseGoal, readNotes, buildItem, collectItems, collectProfileItems, boardParts, render, writePage };
 
 if (require.main === module) {
   const [stateDir, out] = process.argv.slice(2);

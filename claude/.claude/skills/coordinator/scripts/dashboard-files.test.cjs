@@ -417,8 +417,10 @@ describe('Files page and drawer', () => {
     assert.equal((await request({ urlPath: '/files' })).status, 401);
   });
 
-  test("puts each task's files in its drawer data and links the paths in its notes", () => {
-    const items = JSON.parse(env.page.body.match(/const ITEMS = (\{.*\});\n/)[1].replace(/\\u003c/g, '<'));
+  const readTask = (id, headers = {}) => request({ urlPath: `/api/task?id=${encodeURIComponent(id)}`, headers: withCookie({ 'X-Dashboard-Token': env.csrf, ...headers }) });
+
+  test("gives each task's drawer its files and links the paths in its notes", async () => {
+    const items = { 'task-a': JSON.parse((await readTask('task-a')).body), wt1: JSON.parse((await readTask('wt1')).body) };
     const files = items['task-a'].files.map((f) => f.name);
     assert.ok(files.includes('report.html') && files.includes('notes.md') && files.includes('other.html'), files.join());
     assert.ok(items['wt1'].files.some((f) => f.name === 'plan.html'));
@@ -427,6 +429,20 @@ describe('Files page and drawer', () => {
     assert.match(notes, new RegExp(`>file://${env.files.other.replace(/[.]/g, '\\.')}</a>`));
     assert.match(notes, /\{report\.html,notes\.md\} <a [^>]+>html<\/a> <a [^>]+>md<\/a>/);
     assert.equal(items['task-a'].notesHtml, true);
+  });
+
+  test('the drawer read is gated like the chats, and names only tasks in the ledger', async () => {
+    assert.equal((await request({ urlPath: '/api/task?id=task-a', headers: { 'X-Dashboard-Token': env.csrf } })).status, 401);
+    assert.equal((await readTask('task-a', { 'X-Dashboard-Token': 'x' })).status, 403);
+    assert.equal((await readTask('task-a', { Origin: 'null' })).status, 403);
+    assert.equal((await readTask('task-a', { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+    for (const id of ['nope', '..', '../x', 'nope/task-a', '']) assert.equal((await readTask(id)).status, 409, id);
+    assert.equal((await readTask('task-a')).headers['cache-control'], 'no-store');
+  });
+
+  test('the page itself carries no file links or notes, only the ways to ask for them', () => {
+    assert.doesNotMatch(env.page.body, /"\/v\//);
+    assert.doesNotMatch(env.page.body.match(/const ITEMS = .*/)[0], /"notes"|"files"/);
   });
 
   test('Files is a screen of the same page, so no tab loads another document', () => {
@@ -491,14 +507,14 @@ describe('Personal files on the shared dashboard', () => {
     const get = (pathname, authenticated = true) => fetch(`http://127.0.0.1:${server.address().port}${pathname}`, { headers: authenticated ? withCookie() : {} });
     try {
       const page = await (await get('/')).text();
-      const items = JSON.parse(page.match(/const ITEMS = (\{.*\});\n/)[1].replace(/\\u003c/g, '<'));
-      const personalItem = items['personal/task-a'];
+      const token = page.match(/const CSRF = "([^"]+)"/)[1];
+      const details = async (key) => (await fetch(`http://127.0.0.1:${server.address().port}/api/task?id=${encodeURIComponent(key)}`, { headers: { ...withCookie(), 'X-Dashboard-Token': token } })).json();
+      const personalItem = await details('personal/task-a');
       assert.equal(personalItem.files.length, 1);
       assert.equal(personalItem.files[0].name, 'sample.html');
       assert.match(personalItem.notes[0][1], /class="flink"/);
-      const primaryItem = items['task-a'];
+      const primaryItem = await details('task-a');
       assert.deepEqual(primaryItem.files.map((f) => f.name), ['primary.html']);
-      const token = page.match(/const CSRF = "([^"]+)"/)[1];
       const listing = (await (await fetch(`http://127.0.0.1:${server.address().port}/api/files`, { headers: { ...withCookie(), 'X-Dashboard-Token': token } })).json()).rows;
       const personalRow = listing.match(/<div class="frow"[^]*?sample\.html[^]*?<\/div><\/div>/)[0];
       assert.match(personalRow, /href="#chat\/personal%2Ftask-a"/);

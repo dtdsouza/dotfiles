@@ -8,7 +8,7 @@ const http = require('http');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { promisify } = require('util');
-const { DEFAULT_PORT, css, collectProfileItems, boardParts, render, writePage } = require('./dashboard.cjs');
+const { DEFAULT_PORT, css, collectProfileItems, boardParts, readNotes, render, writePage } = require('./dashboard.cjs');
 const actions = require('./dashboard-actions.cjs');
 const { PRIMARY_PROFILE, loadProfiles, taskKey, parseTaskKey } = require('./profiles.cjs');
 const { sessionProfilesOf } = require('./task-tabs.cjs');
@@ -349,11 +349,7 @@ const pageModel = (context) => {
     files: Boolean(context.files),
     loops: loopLinksOf(context),
   };
-  const allItems = collectProfileItems(context.profiles, panes).map((a) => ({ ...a, closable: served.closable.has(a.key), replyable: served.replyable.has(a.key) }));
-  const items = context.profiles.flatMap((profile) => {
-    const own = allItems.filter((item) => item.profile === profile.name);
-    return context.files ? decorateItems(own, { stateDir: profile.stateDir, ...context.files, profile: profile.name }) : own;
-  });
+  const items = collectProfileItems(context.profiles, panes).map((a) => ({ ...a, closable: served.closable.has(a.key), replyable: served.replyable.has(a.key) }));
   const drafts = context.loops ? context.loops.allDrafts().map(({ loop, draft }) => ({ loop: loop.id, draft })) : [];
   return { items, options: { served, profiles: context.profiles, reviews: readReviews(context.reviews.file), drafts } };
 };
@@ -383,13 +379,23 @@ const readChat = (context) => {
   return { ...fresh, entries };
 };
 
+// What only the Details drawer shows, for one task: every task's notes would double the page.
+const readTask = (context) => {
+  const { profile, id } = taskOf(context, context.url.searchParams.get('id'));
+  if (!actions.readLedger(profile.stateDir).some((m) => m.id === id)) throw new actions.ActionError(`Task ${id} is not in the ledger.`);
+  const notes = readNotes(profile.stateDir, id);
+  const plain = { id, notes, summary: notes.length ? notes[notes.length - 1][1] : '', files: [] };
+  const [task] = context.files ? decorateItems([plain], { stateDir: profile.stateDir, ...context.files, profile: profile.name }) : [plain];
+  return { notes: task.notes, notesHtml: Boolean(task.notesHtml), summary: task.summary, summaryHtml: task.summaryHtml || '', files: task.files };
+};
+
 // The list carries signed view links, so it sits behind the same gate as the chats.
 const readFiles = (context) => {
   if (!context.files) throw new actions.ActionError('The file viewer is off.');
   return listFiles({ profiles: context.profiles, ...context.files });
 };
 
-const CONTENT_READS = { '/api/chat': readChat, '/api/board': readBoard, '/api/files': readFiles };
+const CONTENT_READS = { '/api/chat': readChat, '/api/board': readBoard, '/api/task': readTask, '/api/files': readFiles };
 
 const handleContentRead = (req, res, context, read) => {
   const refusal = refuseRead(req, context);

@@ -78,7 +78,7 @@ const createProfileAttribution = (profiles, policy) => {
   };
 };
 
-// Adds `files` (newest first) and HTML notes to each served item; the file:// copy never gets them.
+// Adds `files` (newest first) and HTML notes to the given tasks.
 // profile names whose notes these are (default: the primary); their links stay inside its roots.
 const decorateItems = (items, { stateDir, policy, index, signer, profile = PRIMARY_PROFILE }) => {
   const metas = readLedger(stateDir).filter((m) => m.id);
