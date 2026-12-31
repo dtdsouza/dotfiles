@@ -17,8 +17,10 @@ const fakeElement = (name) => {
   return {
     name, listeners, classList: classListOf(), dataset: {}, style: { setProperty() {} }, attributes: {}, innerHTML: '', textContent: '', value: '', hidden: false, scrollHeight: 0, scrollTop: 0, clientHeight: 0,
     addEventListener: (type, run) => listeners.push({ type, run }),
+    emit: (type, event = {}) => listeners.filter((l) => l.type === type).forEach((l) => l.run({ type, target: null, preventDefault() {}, stopPropagation() {}, ...event })),
+    dispatchEvent() {},
     removeEventListener() {}, setAttribute(k, v) { this.attributes[k] = String(v); }, removeAttribute(k) { delete this.attributes[k]; }, getAttribute(k) { return this.attributes[k] ?? null; },
-    getBoundingClientRect: () => ({ width: 300 }), scrollIntoView() {}, append() {}, remove() {}, closest: () => null, matches: () => false, contains: () => false,
+    getBoundingClientRect: () => ({ width: 300 }), inert: name === '.drawer', scrollIntoView() {}, append() {}, remove() {}, closest: () => null, matches: () => false, contains: () => false,
     focus() { this.focused = true; }, blur() {}, insertAdjacentHTML() {}, replaceChildren() {},
     querySelectorAll: () => [],
     querySelector(selector) { if (/\.armed|\.approving/.test(selector)) return null; if (!found.has(selector)) found.set(selector, fakeElement(selector)); return found.get(selector); },
@@ -26,7 +28,7 @@ const fakeElement = (name) => {
 };
 
 // respond(path) => { status, body } or a promise of one; missing elements are selectors that find nothing.
-const openPage = (html, { hash = '', respond = () => ({ status: 200, body: { ok: true } }), missing = ['textarea.dfedit', '.tabbar .tdot'], reduced = false } = {}) => {
+const openPage = (html, { hash = '', respond = () => ({ status: 200, body: { ok: true } }), missing = ['dialog[open]', 'textarea.dfedit', '.tabbar .tdot'], reduced = false } = {}) => {
   const script = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].pop()[1];
   const documentElement = fakeElement('html');
   const body = fakeElement('body');
@@ -42,6 +44,7 @@ const openPage = (html, { hash = '', respond = () => ({ status: 200, body: { ok:
   const sandbox = {
     document, location, console, requests, URL,
     history: { state: null, replaceState: (_, __, to) => { location.hash = to.includes('#') ? to.slice(to.indexOf('#')) : ''; } },
+    CustomEvent: class { constructor(type, options) { Object.assign(this, { type, ...options }); } },
     localStorage: { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) },
     navigator: {}, matchMedia: () => ({ matches: reduced, addEventListener() {} }), scrollTo() {},
     setInterval: (run, ms) => timers.push({ run, ms }), clearInterval() {}, setTimeout: () => 0, clearTimeout() {},

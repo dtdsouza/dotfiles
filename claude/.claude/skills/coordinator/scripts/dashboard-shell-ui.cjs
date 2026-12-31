@@ -82,8 +82,9 @@ function applyRoute() {
   const hash = decodeURIComponent(location.hash.slice(1));
   if (hash.startsWith('draft/') && window.openDraftDrawer && !document.body.classList.contains('open')) window.openDraftDrawer(hash);
 }
-window.addEventListener('hashchange', applyRoute);
+// Only a real move to another address gets here; the drawer changes the address without this event.
+window.addEventListener('hashchange', () => { closeDrawer({ keepAddress: true }); applyRoute(); });
 applyRoute();
 `;
 
-module.exports = { ICONS, iconOf, sideNavHtml, sideLoopsHtml, tabBarHtml, shellCss, shellScript };
+module.exports = { ICONS, sideNavHtml, sideLoopsHtml, tabBarHtml, shellCss, shellScript };

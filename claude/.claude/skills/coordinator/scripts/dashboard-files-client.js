@@ -1,4 +1,4 @@
-// Browser code for the Files screen, inlined into the served page: it uses the page's CSRF. FILES is
+// Browser code for the Files screen, inlined into the served page: it uses the page's getJson. FILES is
 // defined right before it.
 const filesView = document.querySelector('.filesview');
 const fileList = filesView.querySelector('.flist');
@@ -35,9 +35,7 @@ async function loadFiles() {
   loading = true;
   const note = filesView.querySelector('[data-files-note]');
   try {
-    const res = await fetch('/api/files', { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Dashboard-Token': CSRF } });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) throw new Error(data.reload || res.status === 401 ? 'The dashboard server restarted: reload the page.' : data.error || 'Loading the files failed.');
+    const data = await getJson('/api/files');
     fileList.innerHTML = data.rows;
     filesView.querySelector('[data-files-count]').textContent = data.count + ' newest reports, videos and PDFs';
     loadedAt = Date.now();

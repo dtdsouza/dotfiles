@@ -30,11 +30,26 @@ function pollWhileVisible(read, everyMs) {
 
 // The server's answer, or an error to show. err.reload: only a new page can go on, because the key
 // or the token of this one is not accepted any more. err.offline: there was no answer at all.
+// Every answer also tells noteConnection (the banner) whether the page still has its server.
 async function jsonAnswer(request) {
-  const res = await request.catch(() => { throw Object.assign(new Error('The dashboard does not answer.'), { offline: true }); });
+  const note = globalThis.noteConnection || (() => {});
+  const lost = (message, mark) => { note(false); return Object.assign(new Error(message), mark); };
+  const res = await request.catch(() => { throw lost('The dashboard does not answer.', { offline: true }); });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 || (res.status === 403 && data.reload)) throw lost('The dashboard server restarted: reload the page.', { reload: true });
+  note(true);
   if (res.ok && data.ok) return data;
-  if (res.status === 401 || (res.status === 403 && data.reload)) throw Object.assign(new Error('The dashboard server restarted: reload the page.'), { reload: true });
   throw new Error(data.error || 'Request failed (HTTP ' + res.status + ').');
 }
 const getJson = (path) => jsonAnswer(fetch(path, { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Dashboard-Token': CSRF } }));
+
+// Has the message just sent shown up? The server may respace it or hide part of it, so any message
+// newer than the last one known at that time counts too. Its clock may run a little behind this one.
+const CLOCK_SLACK_MS = 60000;
+function pendingLanded(entries, { text, sentAt, newestAt }) {
+  const words = (t) => t.replace(/\s+/g, ' ').trim();
+  return entries.some((e) => e.kind === 'me' && (e.at > newestAt || (e.at >= sentAt - CLOCK_SLACK_MS && words(e.text) === words(text))));
+}
+
+// A search opens every fold to show its matches; clearing it puts the user's own folds back.
+const foldIsOpen = (query, saved, initial) => (query ? true : saved === undefined ? initial : saved);

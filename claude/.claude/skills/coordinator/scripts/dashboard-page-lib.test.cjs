@@ -57,3 +57,24 @@ describe('getJson', () => {
     await assert.rejects(getJson('/api/x'), (err) => err.offline === true && !err.reload);
   });
 });
+
+describe('pendingLanded', () => {
+  const landed = load()('pendingLanded');
+  const me = (text, at) => ({ kind: 'me', text, at });
+  const pending = { text: 'two  spaces', sentAt: 1000, newestAt: 900 };
+  test('a sent message has arrived when the same words show up, however they are spaced', () => {
+    assert.equal(landed([me('two spaces', 950)], { ...pending, sentAt: 940, newestAt: 950 }), true);
+  });
+  test('or when any newer message of the user is there, as the server may hide part of the words', () => {
+    assert.equal(landed([me('two [hidden]', 1100)], pending), true);
+  });
+  test('older messages, and answers, do not count', () => {
+    assert.equal(landed([me('two spaces', 100_000), me('something', 900_000), { kind: 'agent', text: 'two spaces', at: 1_100_000 }], { ...pending, sentAt: 1_000_000, newestAt: 900_000 }), false);
+    assert.equal(landed([], pending), false);
+  });
+});
+
+test('foldIsOpen: a search opens every fold, else the choice of the user, else how it came', () => {
+  const open = load()('foldIsOpen');
+  assert.deepEqual([open('pins', false, false), open('', false, true), open('', true, false), open('', undefined, true), open('', undefined, false)], [true, false, true, true, false]);
+});

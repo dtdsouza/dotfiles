@@ -57,3 +57,63 @@ describe('Details', () => {
     assert.match(p.document.querySelector('.drawer').innerHTML, /map-pins goal[^]*Task &lt;x&gt; is not in the ledger/);
   });
 });
+
+describe('opening and closing the drawer', () => {
+  const press = (p) => p.document.emit('keydown', { key: 'Escape' });
+  const quiet = { respond: () => ({ status: 409, body: { ok: false, error: 'none' } }) };
+
+  test('Escape with nothing open leaves the screen alone', () => {
+    for (const hash of ['#loops', '#board', '#chat/map-pins']) {
+      const p = page({ ...quiet, hash });
+      press(p);
+      assert.equal(p.location.hash, hash);
+    }
+  });
+
+  test('closing returns to the screen it was opened from', () => {
+    for (const hash of ['#board', '#chat/map-tiles', '#files/twism', '#loop/x']) {
+      const p = page({ ...quiet, hash });
+      p.run("openDrawer('map-pins')");
+      assert.equal(p.location.hash, '#map-pins');
+      p.run("openDrawer('map-tiles')");
+      press(p);
+      assert.equal(p.location.hash, hash);
+      assert.equal(p.document.body.classList.contains('open'), false);
+    }
+  });
+
+  test('a page opened on a waiting review returns to the board', () => {
+    const p = page({ ...quiet, hash: '#review%2Fdemo%2Fshop!1%40abc' });
+    p.run("showDrawer({ kind: 'review', id: 'review/demo/shop!1@abc', html: 'x' })");
+    press(p);
+    assert.equal(p.location.hash, '#board');
+  });
+
+  test('it is out of reach while closed, takes the focus when opened and gives it back', () => {
+    const p = page(quiet);
+    const drawer = p.document.querySelector('.drawer');
+    const opener = require('./test-page.cjs').fakeElement('opener');
+    p.document.activeElement = opener;
+    assert.equal(drawer.inert, true);
+    p.run("openDrawer('map-pins')");
+    assert.deepEqual([drawer.inert, drawer.querySelector('.x').focused], [false, true]);
+    press(p);
+    assert.deepEqual([drawer.inert, opener.focused], [true, true]);
+  });
+
+  test('each kind of drawer tells the one before it that it is gone, once', () => {
+    const p = page(quiet);
+    p.run("globalThis.log = []; showDrawer({ kind: 'review', id: 'review/a', html: 'x', onClose: () => log.push('review') })");
+    assert.equal(p.document.querySelector('.drawer').className, 'drawer review');
+    p.run("showDrawer({ kind: 'draft', id: 'draft/a', html: 'x', onClose: () => log.push('draft') })");
+    p.run('closeDrawer(); closeDrawer()');
+    assert.equal(p.run('log.join()'), 'review,draft');
+  });
+
+  test('it is a named dialog, and its close button has a name', () => {
+    const html = render([item('map-pins')], { served: served() });
+    assert.match(html, /<aside class="drawer" role="dialog" aria-label="Details" inert>/);
+    assert.doesNotMatch(html, /class="x" title/);
+    assert.match(html, /class="x" aria-label="Close"/);
+  });
+});

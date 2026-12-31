@@ -34,7 +34,6 @@ grip.addEventListener('keydown', (e) => {
 const searchEl = document.querySelector('[data-side-search]');
 let activeKey = '';
 let folds = stored('agents.groupFolds', {});
-// A search opens every fold to show its matches; clearing it puts the user's own folds back.
 function applyList() {
   const q = searchEl.value.trim().toLowerCase();
   let shown = 0;
@@ -42,7 +41,7 @@ function applyList() {
   [...listEl.querySelectorAll('details[data-group]')].reverse().forEach((d) => {
     if (d.dataset.initial === undefined) d.dataset.initial = d.open ? '1' : '';
     d.hidden = !!q && !d.querySelector('.arow:not([hidden])');
-    d.open = q ? true : Object.hasOwn(folds, d.dataset.group) ? folds[d.dataset.group] : d.dataset.initial === '1';
+    d.open = foldIsOpen(q, Object.hasOwn(folds, d.dataset.group) ? folds[d.dataset.group] : undefined, d.dataset.initial === '1');
   });
   listEl.querySelectorAll('.ssec').forEach((s) => { s.hidden = !!q; });
   listEl.querySelector('[data-nothing]').hidden = shown > 0;

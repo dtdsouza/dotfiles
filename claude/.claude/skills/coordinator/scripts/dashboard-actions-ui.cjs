@@ -2,11 +2,11 @@
 const SERVED_RELOAD_SECONDS = 15;
 const CONFIRM_MS = 4000;
 const TOAST_MS = 3500;
-const PEEK_POLL_MS = 3000;
 const APPROVE_POLL_MS = 2000;
 // A tick normally lands within seconds of the approve; past this the timer's next tick picks it up.
 const APPROVE_WAIT_MS = 3 * 60 * 1000;
 const TAP_TARGET_PX = 44;
+const BANNER_PX = 44;
 
 const { JIRA_BOARD_URL } = require('./dashboard-jira.cjs');
 
@@ -14,13 +14,7 @@ const jiraBoardLinkHtml = `<a class="btn quiet" href="${JIRA_BOARD_URL}" target=
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-const actionsCss = `.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.msg{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:3px 3px 3px 14px;background:var(--surface)}
-.msg:focus-within{border-color:var(--green-30)}
-.msg input{width:260px;min-width:0;border:0;outline:0;background:transparent;color:var(--fg);font:13px var(--body)}
-.msg input::placeholder{color:var(--muted)}
-.msg .btn{padding:5px 14px}
-.btn.quiet{border-color:var(--line)}.btn.quiet:hover{border-color:var(--edge);box-shadow:none}
+const actionsCss = `.btn.quiet{border-color:var(--line)}.btn.quiet:hover{border-color:var(--edge);box-shadow:none}
 .btn[disabled],.mini[disabled]{opacity:.5;cursor:wait}
 .mini.kill:hover{color:var(--red);border-color:var(--red-45)}
 .mini.armed{color:var(--red);border-color:var(--red);background:var(--stripe)}
@@ -34,15 +28,14 @@ const actionsCss = `.actions{display:flex;align-items:center;gap:8px;flex-wrap:w
 .reply input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--fg);font:13px var(--body)}
 .reply input::placeholder{color:var(--muted)}
 .reply .btn{padding:4px 12px}
-.drawer .reply{margin:10px 0 0}
-.peek pre{max-height:55vh;overflow:auto;white-space:pre-wrap;word-break:break-word}
-.peek .hint{display:flex;justify-content:space-between;gap:8px}
-.peek .hint.err{color:var(--red)}
+.offline{position:fixed;top:0;left:0;right:0;z-index:11;display:flex;align-items:center;justify-content:center;gap:12px;height:${BANNER_PX}px;padding:0 12px;background:var(--amber);color:var(--bg);font:600 13px var(--body)}
+.offline .mini{color:inherit;border-color:currentColor;min-height:32px}.offline .mini:hover{color:inherit}
+body.lost{--banner:${BANNER_PX}px}body.lost .shell{padding-top:var(--banner)}body.lost .drawer{top:var(--banner)}
 .remote .desktop-only{display:none!important}
-@media (max-width:640px){.topbar .right{flex-wrap:wrap;gap:10px;width:100%}.topbar .meta{flex:1;min-width:0}.actions{width:100%}.msg{flex:1 1 100%;min-width:0}.msg input{width:auto;flex:1}}
+@media (max-width:640px){.topbar .right{flex-wrap:wrap;gap:10px;width:100%}.topbar .meta{flex:1;min-width:0}}
 @media (max-width:640px),(pointer:coarse){.btn,.mini,.chip,.x{min-height:${TAP_TARGET_PX}px;min-width:${TAP_TARGET_PX}px;justify-content:center}
 .mini,.chip{display:inline-flex;align-items:center;padding:0 14px;font-size:13px}.x{width:${TAP_TARGET_PX}px;height:${TAP_TARGET_PX}px}
-.msg,.reply{min-height:${TAP_TARGET_PX + 6}px}.msg input,.reply input,.custom input{font-size:16px;min-height:${TAP_TARGET_PX}px}.msg .btn,.reply .btn{padding:0 16px}
+.reply{min-height:${TAP_TARGET_PX + 6}px}.reply input,.custom input{font-size:16px;min-height:${TAP_TARGET_PX}px}.reply .btn{padding:0 16px}
 .foot{flex-wrap:wrap}.foot .acts{flex-wrap:wrap}}`;
 
 const replyFormHtml = (id) =>
@@ -58,11 +51,10 @@ const closeButtonHtml = (id) => `<button class="mini kill" data-close="${esc(id)
 const closeAllButtonHtml = (count, profile = '') =>
   count > 1 ? `<button class="mini kill" data-close-all${profile ? ` data-profile="${esc(profile)}"` : ''} type="button">Close all ${count}</button>` : '';
 
-// The drawer hooks (dashboardDrawer, dashboardDrawerOpened, dashboardDrawerClosed) are called by
-// the base page script in dashboard.cjs, which also works without them for the file:// copy.
-const actionsClientScript = (csrf, replyable) => `
+const servedNoticesHtml = '<div class="offline" role="status" hidden><span data-offline-text></span><button class="mini" type="button" data-reload>Reload</button></div><div class="toast" role="status" aria-live="polite"></div>';
+
+const actionsClientScript = (csrf) => `
 const CSRF = ${JSON.stringify(csrf)};
-const REPLYABLE = new Set(${JSON.stringify([...replyable]).replace(/</g, '\\u003c')});
 const toastEl = document.querySelector('.toast');
 let toastTimer;
 function toast(text, ok) {
@@ -72,18 +64,37 @@ function toast(text, ok) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove('show'), ${TOAST_MS});
 }
+// The page never reloads on its own: a half-written message would be lost.
+let connected = true;
+let boardIsOld = false;
+let answeredAt = new Date(GENERATED_MS);
+let boardAt = answeredAt;
+const clock = (at) => at.toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit' });
+function paintConnection() {
+  const text = !connected ? 'Not connected, last update ' + clock(answeredAt) : boardIsOld ? 'tmux does not answer, last update ' + clock(boardAt) : '';
+  if (text) document.querySelector('[data-offline-text]').textContent = text;
+  document.querySelector('.offline').hidden = !text;
+  document.body.classList.toggle('lost', !!text);
+}
+function noteConnection(answered) {
+  connected = answered;
+  if (answered) answeredAt = new Date();
+  paintConnection();
+}
+function noteBoard(isOld) {
+  boardIsOld = isOld;
+  if (!isOld) boardAt = new Date();
+  paintConnection();
+}
 async function act(path, body) {
-  const res = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Dashboard-Token': CSRF }, body: JSON.stringify(body || {}) });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 403 && data.reload) throw new Error('The dashboard server restarted: reload the page.');
-  if (!res.ok || !data.ok) throw new Error(data.error || 'Request failed (HTTP ' + res.status + ').');
-  return data.message;
+  const { message } = await jsonAnswer(fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Dashboard-Token': CSRF }, body: JSON.stringify(body || {}) }));
+  return message;
 }
 async function run(button, path, body, after) {
   button.disabled = true;
   try { toast(await act(path, body), true); if (after) after(); } catch (err) { toast(err.message, false); } finally { button.disabled = false; }
 }
-const typing = () => [...document.querySelectorAll('.msg input, .reply input')].some((i) => i === document.activeElement || i.value !== '');
+const typing = () => [...document.querySelectorAll('.reply input')].some((i) => i === document.activeElement || i.value !== '');
 window.dashboardBusy = () => typing() || document.body.classList.contains('open') || !!document.querySelector('.armed, .approving');
 const profileBody = (el, body) => (el && el.dataset.profile ? { ...body, profile: el.dataset.profile } : body);
 function armed(button, label) {
@@ -94,51 +105,13 @@ function armed(button, label) {
   button.armTimer = setTimeout(() => { button.classList.remove('armed'); button.textContent = original; }, ${CONFIRM_MS});
   return false;
 }
-let peekTimer;
-let peekId = '';
 // Task ids never contain ':', so these cannot collide with a ledger task; ':coordinator' alone is the primary profile's.
 const COORDINATOR_PEEK = ':coordinator';
 const coordinatorPeekId = (profile) => (profile ? COORDINATOR_PEEK + ':' + profile : COORDINATOR_PEEK);
 const peekProfile = (id) => (id.startsWith(COORDINATOR_PEEK + ':') ? id.slice(COORDINATOR_PEEK.length + 1) : '');
 const isCoordinatorPeek = (id) => id === COORDINATOR_PEEK || id.startsWith(COORDINATOR_PEEK + ':');
 const peekUrl = (id) => (isCoordinatorPeek(id) ? '/api/coordinator/peek' + (peekProfile(id) ? '?profile=' + encodeURIComponent(peekProfile(id)) : '') : '/api/peek?id=' + encodeURIComponent(id));
-const peekBoxHtml = (id) => '<h5>Live pane</h5><div class="peek" data-peek-id="' + esc(id) + '"><pre>loading…</pre><div class="hint"><span>connecting…</span><span>last ${PEEK_POLL_MS / 1000}s refresh, ANSI stripped</span></div></div>';
-async function refreshPeek() {
-  const box = document.querySelector('.drawer .peek');
-  if (!box || box.dataset.peekId !== peekId) return;
-  const pre = box.querySelector('pre');
-  const status = box.querySelector('.hint');
-  try {
-    const res = await fetch(peekUrl(peekId), { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Dashboard-Token': CSRF } });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) throw new Error(res.status === 403 && data.reload ? 'The dashboard server restarted: reload the page.' : data.error || 'Peek failed (HTTP ' + res.status + ').');
-    if (box.dataset.peekId !== peekId) return;
-    const atBottom = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
-    pre.textContent = data.lines.length ? data.lines.join('\\n') : '(the pane is empty)';
-    if (atBottom) pre.scrollTop = pre.scrollHeight;
-    status.classList.remove('err');
-    status.firstChild.textContent = 'live \u00b7 ' + new Date(data.at).toLocaleTimeString('en-GB', { hour12: false }) + (data.command && !['claude', 'codex'].includes(data.command) ? ' \u00b7 pane runs ' + data.command : '');
-  } catch (err) {
-    status.classList.add('err');
-    status.firstChild.textContent = err.message;
-  }
-}
-function stopPeek() { clearInterval(peekTimer); peekId = ''; }
-function startPeek(id) {
-  stopPeek();
-  peekId = id;
-  refreshPeek();
-  peekTimer = setInterval(() => { if (!document.hidden) refreshPeek(); }, ${PEEK_POLL_MS});
-}
 window.readTaskDetails = (key) => getJson('/api/task?id=' + encodeURIComponent(key));
-window.dashboardDrawer = (a) => REPLYABLE.has(a.id)
-  ? peekBoxHtml(a.id)
-    + '<form class="reply" data-reply="' + esc(a.id) + '" autocomplete="off"><input name="text" maxlength="2000" placeholder="Reply to this worker" aria-label="Reply to ' + esc(a.id) + '" enterkeyhint="send"><button class="btn" type="submit">Send</button></form>'
-    + '<div class="hint">Typed into the worker\\'s prompt with a [via dashboard] prefix. Permission dialogs and menus must be answered in the terminal.</div>'
-  : '';
-window.dashboardDrawerOpened = (a) => { if (REPLYABLE.has(a.id)) startPeek(a.id); else stopPeek(); };
-window.dashboardDrawerClosed = stopPeek;
-document.addEventListener('visibilitychange', () => { if (!document.hidden && peekId) refreshPeek(); });
 document.addEventListener('submit', (e) => {
   const form = e.target.closest('form.reply');
   if (!form) return;
@@ -149,7 +122,11 @@ document.addEventListener('submit', (e) => {
   const toCoordinator = isCoordinatorPeek(form.dataset.reply);
   const profile = peekProfile(form.dataset.reply);
   const body = toCoordinator ? (profile ? { text, profile } : { text }) : { id: form.dataset.reply, text };
-  run(form.querySelector('button'), toCoordinator ? '/api/message' : '/api/reply', body, () => { input.value = ''; input.blur(); if (peekId === form.dataset.reply) setTimeout(refreshPeek, 600); });
+  run(form.querySelector('button'), toCoordinator ? '/api/message' : '/api/reply', body, () => {
+    if (input.value.trim() === text) input.value = '';
+    input.blur();
+    form.dispatchEvent(new CustomEvent('reply-sent', { bubbles: true, detail: { text } }));
+  });
 });
 const reloadSoon = () => setTimeout(reloadIfIdle, 1200);
 function showApproving(button, label) {
@@ -181,13 +158,7 @@ function removeReview(ref, sha) {
     }, 450);
   });
 }
-async function reviewState(ref, sha) {
-  const res = await fetch('/api/reviews/status?ref=' + encodeURIComponent(ref) + '&head_sha=' + encodeURIComponent(sha), { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Dashboard-Token': CSRF } });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 403 && data.reload) throw new Error('The dashboard server restarted: reload the page.');
-  if (!res.ok || !data.ok) throw new Error(data.error || 'Status check failed (HTTP ' + res.status + ').');
-  return data;
-}
+const reviewState = (ref, sha) => getJson('/api/reviews/status?ref=' + encodeURIComponent(ref) + '&head_sha=' + encodeURIComponent(sha));
 // The click only records the decision; the poller's tick sends it to GitLab, so the card stays until state.json says it landed.
 async function approveOnGitlab(button) {
   const ref = button.dataset.approve;
@@ -204,7 +175,7 @@ async function approveOnGitlab(button) {
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, ${APPROVE_POLL_MS}));
     let data;
-    try { data = await reviewState(ref, sha); } catch (err) { if (/reload/.test(err.message)) { toast(err.message, false); break; } continue; }
+    try { data = await reviewState(ref, sha); } catch (err) { if (err.reload) break; continue; }
     if (data.state === 'approved') { toast('Approved ' + ref + ' on GitLab', true); return removeReview(ref, sha); }
     if (data.state === 'merged' || data.state === 'closed') { toast(ref + ' was ' + data.state + ' meanwhile; no approve needed.', true); return removeReview(ref, sha); }
     if (data.state === 'declined') return removeReview(ref, sha);
@@ -221,11 +192,9 @@ document.addEventListener('click', (e) => {
   const peekButton = e.target.closest('[data-peek]');
   if (peekButton) {
     e.stopPropagation();
-    if (window.openChat) return window.openChat(peekButton.dataset.peek, 'terminal');
-    openDrawer(peekButton.dataset.peek);
-    document.querySelector('.drawer .peek')?.scrollIntoView({ block: 'start' });
-    return;
+    return window.openChat(peekButton.dataset.peek, 'terminal');
   }
+  if (e.target.closest('[data-reload]')) return location.reload();
   const focus = e.target.closest('[data-act="focus"]');
   if (focus) return run(focus, '/api/coordinator/focus', profileBody(focus, {}));
   const approve = e.target.closest('[data-approve]');
@@ -243,6 +212,7 @@ module.exports = {
   actionsCss,
   jiraBoardLinkHtml,
   readOnlyHintHtml,
+  servedNoticesHtml,
   replyFormHtml,
   peekButtonHtml,
   closeButtonHtml,

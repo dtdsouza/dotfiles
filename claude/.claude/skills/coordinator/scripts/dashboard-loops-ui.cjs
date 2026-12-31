@@ -2,7 +2,7 @@
 
 // Client side of the Loops area: the loop list, a loop's page (status, schedule, caps, runs,
 // controls, settings) and the triage draft panel. Every value from the server goes through esc().
-// Uses CSRF, esc, toast, act, armed, drawer and closeDrawer from the scripts it is appended to.
+// Uses esc, toast, act, getJson, armed, drawer, showDrawer, fillDrawer and closeDrawer from the scripts it is appended to.
 const LOOPS_POLL_MS = 60000;
 const LOOP_PAGE_POLL_MS = 15000;
 const BUDGET_WARN = 0.75;
@@ -53,7 +53,7 @@ function turnOffHtml(loop, work, remote) {
   const safe = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const canStop = loop.verbs.includes('kill') && (!remote || loop.phone.includes('kill'));
   const why = canStop ? 'Their unfinished work is lost.' : loop.verbs.includes('kill') ? 'Only possible on the PC.' : 'This loop cannot stop its agents yet.';
-  return '<h3>Turn off ' + safe(loop.name) + '?</h3>'
+  return '<h3 id="turnoff-title">Turn off ' + safe(loop.name) + '?</h3>'
     + '<p>' + (work.length === 1 ? '1 agent is' : work.length + ' agents are') + ' working right now:</p><ul>' + work.map((w) => '<li>' + safe(w.label) + (w.since ? ' <small>since ' + safe(w.since) + '</small>' : '') + '</li>').join('') + '</ul>'
     + '<button class="tochoice" type="button" data-turn-off="pause"><b>Turn off, let them finish</b><span>No new work starts.</span></button>'
     + '<button class="tochoice stop" type="button" data-turn-off="kill"' + (canStop ? '' : ' disabled') + '><b>Turn off and stop them now</b><span>' + why + '</span></button>'
@@ -76,13 +76,6 @@ const hhmm = (v) => {
   return t.toDateString() === new Date().toDateString() ? time : t.toLocaleDateString('en-GB', { weekday: 'short' }) + ' ' + time;
 };
 const money = (n) => (n === null || n === undefined ? '-' : '$' + (Math.round(n * 100) / 100));
-async function readJson(url) {
-  const res = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Dashboard-Token': CSRF } });
-  const data = await res.json().catch(() => ({}));
-  if (res.status === 403 && data.reload) throw new Error('The dashboard server restarted: reload the page.');
-  if (!res.ok || !data.ok) throw new Error(data.error || 'Request failed (HTTP ' + res.status + ').');
-  return data;
-}
 let loopList = [];
 const subLine = (l) => [l.mode ? l.mode : '', l.pending ? l.pending + ' wait' : '', l.next ? 'next ' + hhmm(l.next) : '', l.cost && l.cost.week_limit_usd ? money(l.cost.week_usd) + ' / ' + money(l.cost.week_limit_usd) + ' wk' : ''].filter(Boolean).join(' \\u00b7 ');
 function paintRail() {
@@ -104,7 +97,7 @@ function paintRail() {
   if (dot) dot.hidden = !loopList.some((l) => l.dot === 'needs' || l.dot === 'error');
 }
 async function refreshLoops() {
-  try { loopList = (await readJson('/api/loops')).loops; paintRail(); if (viewOfHash().view === 'loops') renderLoopList(); } catch (_) {}
+  try { loopList = (await getJson('/api/loops')).loops; paintRail(); if (viewOfHash().view === 'loops') renderLoopList(); } catch (_) {}
 }
 const view = () => document.querySelector('.loopview');
 const dotHtml = (dot) => '<span class="pill"><i class="ldot" style="position:static" data-dot="' + esc(dot) + '"></i>' + esc(DOT_LABEL[dot] || dot) + '</span>';
@@ -173,7 +166,7 @@ async function renderLoopPage(id, quiet) {
   const el = view();
   if (!quiet) el.innerHTML = '<div class="lvhead"><h2>Loading\\u2026</h2></div>';
   try {
-    const d = await readJson('/api/loops/status?loop=' + encodeURIComponent(id));
+    const d = await getJson('/api/loops/status?loop=' + encodeURIComponent(id));
     if (loopShown === id && !(quiet && pageBusy())) { el.innerHTML = loopPageHtml(d); paintRail(); }
   } catch (err) {
     if (loopShown === id && !quiet) el.innerHTML = '<div class="askbox blocked">' + esc(err.message) + '</div>';
@@ -196,6 +189,7 @@ function askTurnOff(loop, work) {
   return new Promise((resolve) => {
     const box = document.createElement('dialog');
     box.className = 'turnoff';
+    box.setAttribute('aria-labelledby', 'turnoff-title');
     box.innerHTML = turnOffHtml(loop, work.map((w) => ({ label: w.label, since: w.since ? hhmm(w.since) : '' })), REMOTE);
     let choice = '';
     box.addEventListener('click', (e) => {
@@ -210,7 +204,7 @@ function askTurnOff(loop, work) {
 }
 // The list can be a minute old, so what is running is read again before turning off.
 async function turnOffChoice(loop) {
-  const fresh = await readJson('/api/loops/status?loop=' + encodeURIComponent(loop.id));
+  const fresh = await getJson('/api/loops/status?loop=' + encodeURIComponent(loop.id));
   const work = fresh.adapter.ok ? fresh.adapter.status.in_flight : [];
   return work.length ? askTurnOff(loop, work) : 'pause';
 }
@@ -253,7 +247,7 @@ pollWhileVisible(refreshLoops, ${LOOPS_POLL_MS});
 
 const KIND_TEXT = { 'real-bug': 'suspected bug', 'not-a-bug': 'not a bug', 'data-request': 'data/CX request', contribute: 'context for an open ticket', noise: 'noise', unknown: 'case' };
 let draftShown = null;
-const draftHead = (d) => '<div class="dhead"><span class="pill"><span class="dot s-review"></span>triage draft' + (d ? ' \\u00b7 ' + esc(d.channel.name || d.channel.id) : '') + '</span><button class="x" title="Close (Esc)">\\u2715</button></div>';
+const draftHead = (d) => '<div class="dhead"><span class="pill"><span class="dot s-review"></span>triage draft' + (d ? ' \\u00b7 ' + esc(d.channel.name || d.channel.id) : '') + '</span><button class="x" aria-label="Close" title="Close (Esc)">\\u2715</button></div>';
 function draftHtml(d) {
   const jira = d.jira.action === 'create' ? '<div class="kv"><span>Action</span><span>file a new bug (label ai-triaged)</span><span>Summary</span><span>' + esc(d.jira.summary) + '</span></div><div class="dfbox">' + esc(d.jira.description) + '</div>'
     : d.jira.action === 'comment' ? '<div class="kv"><span>Action</span><span>comment on ' + esc(d.jira.key) + '</span></div><div class="dfbox">' + esc(d.jira.description) + '</div>' : '<div class="hint">none</div>';
@@ -269,28 +263,18 @@ function draftHtml(d) {
 }
 async function openDraftDrawer(id) {
   const [, loop, draftId] = id.split('/');
-  if (window.dashboardDrawerClosed) window.dashboardDrawerClosed();
-  document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
-  draftShown = { id, loop, draftId, draft: null };
-  drawer.classList.add('draft');
-  drawer.innerHTML = draftHead(null) + '<div class="hint">Loading the draft\\u2026</div>';
-  document.body.classList.add('open');
-  history.replaceState(null, '', '#' + encodeURIComponent(id));
+  const turn = showDrawer({ kind: 'draft', id, html: draftHead(null) + '<div class="hint">Loading the draft\\u2026</div>', onClose: () => { draftShown = null; } });
   try {
-    const { draft } = await readJson('/api/loops/draft?loop=' + encodeURIComponent(loop) + '&id=' + encodeURIComponent(draftId));
-    if (draftShown && draftShown.id === id) { draftShown.draft = draft; drawer.innerHTML = draftHtml(draft); }
+    const { draft } = await getJson('/api/loops/draft?loop=' + encodeURIComponent(loop) + '&id=' + encodeURIComponent(draftId));
+    if (turn === drawerTurn) draftShown = { id, loop, draftId, draft };
+    fillDrawer(turn, draftHtml(draft));
   } catch (err) {
-    if (draftShown && draftShown.id === id) drawer.innerHTML = draftHead(null) + '<div class="askbox blocked">' + esc(err.message) + '</div>';
+    fillDrawer(turn, draftHead(null) + '<div class="askbox blocked">' + esc(err.message) + '</div>');
   }
 }
-function leaveDraft() { draftShown = null; drawer.classList.remove('draft'); }
-const draftClosed = window.dashboardDrawerClosed;
-window.dashboardDrawerClosed = () => { leaveDraft(); if (draftClosed) draftClosed(); };
-const draftOpened = window.dashboardDrawerOpened;
-window.dashboardDrawerOpened = (a) => { leaveDraft(); if (draftOpened) draftOpened(a); };
 window.openDraftDrawer = openDraftDrawer;
 document.addEventListener('click', (e) => {
-  if (!draftShown || !draftShown.draft) return;
+  if (!draftShown) return;
   const edit = e.target.closest('[data-draft-edit]');
   if (edit) { const box = drawer.querySelector('.dfreply'); if (box && box.tagName !== 'TEXTAREA') { const ta = document.createElement('textarea'); ta.className = 'dfedit'; ta.maxLength = 4000; ta.value = draftShown.draft.reply; box.replaceWith(ta); ta.focus(); edit.textContent = 'Editing'; edit.disabled = true; } return; }
   const answer = e.target.closest('[data-draft-answer]');
@@ -304,7 +288,7 @@ document.addEventListener('click', (e) => {
   act('/api/loops/decide', body).then((message) => {
     toast(message, true);
     document.querySelectorAll('.dfcard').forEach((c) => { if (c.dataset.id === id) c.remove(); });
-    closeDrawer();
+    if (draftShown && draftShown.id === id) closeDrawer();
     refreshLoops();
   }).catch((err) => { toast(err.message, false); answer.disabled = false; });
 }, true);

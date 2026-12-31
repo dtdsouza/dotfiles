@@ -1,15 +1,16 @@
 // Browser code, inlined into the served page after the other scripts: it uses their ITEMS, PROFILES,
-// CSRF, esc, toast, drawer, peekUrl, coordinatorPeekId and viewOfHash. renderMarkdown, CHAT and the
+// getJson, esc, drawer, peekUrl, coordinatorPeekId and viewOfHash. renderMarkdown, CHAT and the
 // sidebar script come right before it.
 const chatView = document.querySelector('.chatview');
 const phoneWidth = matchMedia('(max-width: 640px)');
 
 // Conversation.
-const NO_CHAT = { key: '', version: '', mode: 'chat', data: null, pending: '', timer: 0 };
+// pending: { text, sentAt, newestAt } of a message sent but not yet in the conversation.
+const NO_CHAT = { key: '', version: '', mode: 'chat', data: null, pending: null, timer: 0 };
 const SEEN_CHATS = 12;
 // The last conversations read, so opening one again shows it at once.
 let seenChats = [];
-let chat = { key: '', version: '', mode: 'chat', data: null, pending: '', timer: 0 };
+let chat = NO_CHAT;
 const isCoordinator = (key) => key.startsWith(':coordinator:');
 const profileOfKey = (key) => key.slice(':coordinator:'.length);
 const routeOf = (key) => (isCoordinator(key) ? '#coordinator/' + profileOfKey(key) : '#chat/' + encodeURIComponent(key));
@@ -68,15 +69,9 @@ function chatHtml(d) {
   const last = [...d.entries].reverse().find((e) => e.kind === 'work');
   return '<div class="msgs">' + (d.truncated ? '<p class="note">Older messages are in the terminal.</p>' : '') + d.entries.map((e) => ENTRY[e.kind](e)).join('')
     + (d.reason ? '<p class="note">' + esc(d.reason) + '</p>' : '')
-    + (chat.pending ? '<div class="me pending">' + esc(chat.pending) + '</div>' : '')
+    + (chat.pending ? '<div class="me pending">' + esc(chat.pending.text) + '</div>' : '')
     + (d.dialog ? '<div class="ask"><b>Waiting in the terminal</b><p>A menu or permission question is open. Answer it in the terminal.</p></div>' : '')
     + (d.busy ? '<div class="livenow"><i></i>Working' + (last ? ': ' + esc(last.steps[last.steps.length - 1]) : '') + '</div>' : '') + '</div>';
-}
-async function readChat(path) {
-  const res = await fetch(path, { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Dashboard-Token': CSRF } });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.ok) throw new Error((res.status === 403 && data.reload) || res.status === 401 ? 'The dashboard server restarted: reload the page.' : data.error || 'Loading failed (HTTP ' + res.status + ').');
-  return data;
 }
 async function refreshChat(first) {
   const { key, mode } = chat;
@@ -84,23 +79,23 @@ async function refreshChat(first) {
   const current = () => chat.key === key && chat.mode === mode;
   try {
     if (mode === 'terminal') {
-      const peek = await readChat(peekUrl(replyKey(key)));
+      const peek = await getJson(peekUrl(replyKey(key)));
       if (current()) paintBody('<pre class="term">' + esc(peek.lines.join('\n') || '(the terminal is empty)') + '</pre>', first);
       return;
     }
     const target = isCoordinator(key) ? 'coordinator=' + encodeURIComponent(profileOfKey(key)) : 'id=' + encodeURIComponent(key);
-    const next = await readChat('/api/chat?' + target + (chat.version ? '&since=' + encodeURIComponent(chat.version) : ''));
+    const next = await getJson('/api/chat?' + target + (chat.version ? '&since=' + encodeURIComponent(chat.version) : ''));
     if (!current()) return;
     const data = next.unchanged ? { ...chat.data, busy: next.busy, dialog: next.dialog } : next;
-    const landed = !next.unchanged && next.entries.some((e) => e.kind === 'me' && e.text === chat.pending && e.at >= chat.sentAt);
     const before = chat.painted;
-    chat = { ...chat, data, version: data.version, pending: landed ? '' : chat.pending };
+    chat = { ...chat, data, version: data.version, pending: chat.pending && !pendingLanded(data.entries, chat.pending) ? chat.pending : null };
     const html = chatHtml(data);
     if (html !== before) paintBody(html, first);
     chat = { ...chat, painted: html };
     seenChats = [{ key, data }, ...seenChats.filter((s) => s.key !== key)].slice(0, SEEN_CHATS);
   } catch (err) {
-    if (current()) { const box = chatView.querySelector('.cerr'); box.textContent = err.message; box.hidden = false; }
+    // The banner already says that the server is gone.
+    if (current() && !err.offline && !err.reload) { const box = chatView.querySelector('.cerr'); box.textContent = err.message; box.hidden = false; }
     return;
   }
   if (current()) chatView.querySelector('.cerr').hidden = true;
@@ -108,7 +103,7 @@ async function refreshChat(first) {
 const pollChat = () => setInterval(() => { if (!document.hidden) refreshChat(false); }, CHAT.pollMs);
 function showChat(key, mode) {
   clearInterval(chat.timer);
-  chat = { key, mode: mode || 'chat', version: '', data: null, pending: '', painted: '', timer: pollChat() };
+  chat = { key, mode: mode || 'chat', version: '', data: null, pending: null, painted: '', timer: pollChat() };
   chatView.innerHTML = '<header class="chead"></header><div class="cbody"><p class="note">Loading…</p></div><p class="cerr" role="status" hidden></p>'
     + (canReply(key) ? '<form class="reply comp" data-reply="' + esc(replyKey(key)) + '" autocomplete="off"><input name="text" maxlength="2000" placeholder="Message ' + esc(chatName(key)) + '" aria-label="Message ' + esc(chatName(key)) + '" enterkeyhint="send"><button class="btn" type="submit">Send</button></form>' : '<p class="note cend">This agent is closed. Open Details to resume it.</p>');
   activeKey = key;
@@ -152,31 +147,20 @@ window.openChat = (key, mode) => {
   if (mode && chat.mode !== mode) setTimeout(() => showChat(key, mode));
 };
 window.openCoordinatorChat = (profile) => window.openChat(':coordinator:' + (profile || PROFILES[0].name));
-window.dashboardRouteHash = () => { const { view } = document.body.dataset; return view === 'board' || view === 'files' ? '#' + view : chat.timer ? routeOf(chat.key) : ''; };
-// The chat already shows the live pane and a reply box, so Details leaves them out.
-window.dashboardDrawer = () => '';
-window.dashboardDrawerOpened = () => {};
 
 chatView.addEventListener('click', (e) => {
   const mode = e.target.closest('[data-mode]');
   if (mode && mode.dataset.mode !== chat.mode) return showChat(chat.key, mode.dataset.mode);
   if (e.target.closest('[data-details]')) openDrawer(chat.key);
 });
-chatView.addEventListener('submit', (e) => {
-  const text = e.target.querySelector('input').value.trim();
-  if (!text) return;
-  const { key } = chat;
-  const watch = setInterval(() => {
-    const button = chatView.querySelector('.comp button');
-    if (button && button.disabled) return;
-    clearInterval(watch);
-    const input = chatView.querySelector('.comp input');
-    // The shared submit handler empties the box only when the message was sent.
-    if (chat.key !== key || !input || input.value) return;
-    if (chat.mode === 'chat') { chat = { ...chat, pending: text, sentAt: Date.now() - 60000 }; if (chat.data) paintBody(chatHtml(chat.data), true); }
-    refreshChat(true);
-  }, 150);
-}, true);
+chatView.addEventListener('reply-sent', (e) => {
+  if (chat.mode === 'chat' && chat.data) {
+    const newestAt = Math.max(0, ...chat.data.entries.filter((entry) => entry.kind === 'me').map((entry) => entry.at));
+    chat = { ...chat, pending: { text: e.detail.text, sentAt: Date.now(), newestAt } };
+    paintBody(chatHtml(chat.data), true);
+  }
+  refreshChat(true);
+});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && chat.timer) refreshChat(false); });
 
 document.querySelector('#refresh').addEventListener('click', (e) => { e.preventDefault(); window.dashboardRefresh(); });
@@ -214,9 +198,13 @@ function takeBoard(next) {
 }
 window.dashboardRefresh = async () => {
   if (document.hidden) return;
+  paintAges();
   try {
-    const next = await readChat('/api/board?' + Object.entries(versions).map(([part, version]) => part + '=' + encodeURIComponent(version)).join('&'));
+    const next = await getJson('/api/board?' + Object.entries(versions).map(([part, version]) => part + '=' + encodeURIComponent(version)).join('&'));
     document.querySelector('[data-snapshot]').textContent = new Date().toLocaleTimeString('en-GB', { hour12: false });
     takeBoard(next);
-  } catch (err) { if (/reload/.test(err.message)) toast(err.message, false); }
+    noteBoard(Boolean(next.stale));
+  } catch (_) {
+    // The banner shows a lost server; any other failure is tried again in a few seconds.
+  }
 };

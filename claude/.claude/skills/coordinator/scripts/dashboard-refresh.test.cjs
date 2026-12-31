@@ -83,3 +83,60 @@ describe('ages written in the browser', () => {
     assert.deepEqual([text(old(7300, { win: '-' }), true), text(old(7300, { win: '-' }), false)], ['tab closed', '']);
   });
 });
+
+describe('losing the server', () => {
+  const start = (respond) => {
+    const p = openPage(render([item('a')], options()), { respond });
+    return { p, banner: p.document.querySelector('.offline'), board: () => p.run('dashboardRefresh()') };
+  };
+  const fine = { status: 200, body: { ok: true, versions: { sidebar: 's', board: 'b', items: 'i' }, times: {} } };
+
+  test('shows since when, stays until an answer comes, and never reloads on its own', async () => {
+    let up = false;
+    const { p, banner, board } = start(() => { if (!up) throw new TypeError('Failed to fetch'); return fine; });
+    await board();
+    await board();
+    assert.equal(banner.hidden, false);
+    assert.match(p.document.querySelector('[data-offline-text]').textContent, /^Not connected, last update \d\d:\d\d$/);
+    assert.equal(p.location.reloaded, undefined);
+    up = true;
+    await board();
+    assert.equal(banner.hidden, true);
+  });
+
+  test('a restarted server shows the same banner', async () => {
+    const { banner, board } = start(() => ({ status: 403, body: { ok: false, error: 'x', reload: true } }));
+    await board();
+    assert.equal(banner.hidden, false);
+  });
+
+  test('an ordinary refusal does not', async () => {
+    const { banner, board } = start(() => ({ status: 429, body: { ok: false, error: 'Too many refreshes; wait a minute.' } }));
+    await board();
+    assert.equal(banner.hidden, true);
+  });
+
+  test('a board the server could not refresh is marked as old', async () => {
+    const { p, banner, board } = start(() => ({ ...fine, body: { ...fine.body, stale: true } }));
+    await board();
+    assert.equal(banner.hidden, false);
+    assert.match(p.document.querySelector('[data-offline-text]').textContent, /tmux does not answer/);
+  });
+});
+
+test('every address opens its own screen', () => {
+  const html = render([item('a'), item('personal/b')], { ...options(), served: { ...options().served, files: true } });
+  const viewOf = (hash) => { const { view, key, id, profile } = openPage(html, { hash }).run('viewOfHash()'); return [view, key || id || profile || ''].join(' ').trim(); };
+  const expected = {
+    '': 'home', '#board': 'board', '#files': 'files', '#files/personal': 'files personal', '#loops': 'loops', '#loop/triage': 'loop triage',
+    '#chat/a': 'chat a', '#chat/personal%2Fb': 'chat personal/b', '#coordinator/twism': 'chat :coordinator:twism', '#a': 'chat a', '#nobody': 'home', '#constructor': 'home',
+    '#review%2Fdemo%2Fshop!1%40abc': 'board', '#draft%2Ftriage%2F1': 'board',
+  };
+  assert.deepEqual(Object.fromEntries(Object.keys(expected).map((h) => [h, viewOf(h)])), expected);
+  assert.equal(openPage(render([item('a')], options()), { hash: '#files', missing: ['.filesview', 'dialog[open]', 'textarea.dfedit'] }).run('viewOfHash().view'), 'home');
+});
+
+test('the title of a card on the live board is a link to its chat', () => {
+  assert.match(render([item('personal/b')], options()), /<h4><a href="#chat\/personal%2Fb">personal\/b<\/a>/);
+  assert.doesNotMatch(render([item('a')]), /<h4><a/);
+});

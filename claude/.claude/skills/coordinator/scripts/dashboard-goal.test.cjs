@@ -15,5 +15,5 @@ test('stops at the next heading and falls back to the title', () => {
 
 test('an item carries its group', () => {
   const item = buildItem({ meta: { id: 'x', name: 'x', createdAt: '2026-12-01T10:00:00Z' }, phase: '', notes: [], goal: '' }, undefined, { group: 'shop', label: 'Shop', source: 'prefix', confirmed: false, color: 205 });
-  assert.deepEqual([item.groupId, item.groupLabel, item.groupSource, item.groupConfirmed, item.groupColor], ['shop', 'Shop', 'prefix', false, 205]);
+  assert.deepEqual([item.groupId, item.groupLabel, item.groupSource, item.groupColor], ['shop', 'Shop', 'prefix', 205]);
 });

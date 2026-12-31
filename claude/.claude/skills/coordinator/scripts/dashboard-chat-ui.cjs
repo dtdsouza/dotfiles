@@ -37,7 +37,7 @@ const chatCss = `
 .term{border:0;border-radius:0;min-height:100%;background:#10172a;color:#d7deee}
 .reply.comp{width:calc(100% - 32px);max-width:760px;margin:8px auto 14px;padding:5px 5px 5px 16px;border-radius:18px;background:var(--bg);flex:none}.reply.comp input{font-size:14px}.reply.comp .btn{border:0;border-radius:13px;background:#2f5bff;color:#fff;padding:9px 18px}
 @media (max-width:640px){body[data-view=chat]{padding-bottom:0!important}body[data-view=chat] .tabbar{display:none}
-body[data-view=chat] .main{height:100dvh}.chatview{height:100dvh}.chead{padding:8px 10px;gap:8px}.backb{display:grid;place-items:center;width:36px;height:44px;font-size:28px;color:var(--text);text-decoration:none;flex:none}
+body[data-view=chat] .main,.chatview{height:calc(100dvh - var(--banner,0px))}.chead{padding:8px 10px;gap:8px}.backb{display:grid;place-items:center;width:36px;height:44px;font-size:28px;color:var(--text);text-decoration:none;flex:none}
 .chead .pill,.chead .desktop-only,.facts span:nth-child(n+2){display:none}.ct h2{font:600 15px/1.25 var(--body);white-space:normal;overflow-wrap:anywhere}.cseg button{padding:9px 10px;font-size:12px}.chead .mini2{padding:9px 10px}.chead .mini2[data-close],.cseg button.on{display:none}.chead .aspr{zoom:.5;margin:0}.msgs{padding:18px 15px}.reply.comp{width:calc(100% - 20px);margin:6px auto calc(10px + env(safe-area-inset-bottom))}.reply.comp input{font-size:16px}}
 `;
 

@@ -131,7 +131,6 @@ const buildItem = ({ meta, phase, notes, goal }, tab, group, text = '') => {
     groupLabel: group.label,
     groupColor: group.color,
     groupSource: group.source,
-    groupConfirmed: group.confirmed,
     subgroupId: group.subgroup || '',
     subgroupLabel: group.subgroupLabel || '',
     epic: group.epic,
@@ -209,6 +208,7 @@ h1,h2{font-family:var(--display);font-weight:600;color:var(--fg);line-height:1.0
 .card.done.closed h4,.card.done.closed .goal{color:var(--text)}.card.done.closed .line{color:var(--muted)}
 .card.sel{border-color:var(--green-ink);box-shadow:0 0 24px var(--green-12)}
 .card h4{font:600 14px var(--body);color:var(--fg);margin-bottom:8px;word-break:break-word}
+.card h4 a{color:inherit;text-decoration:none}.card h4 a:hover{text-decoration:underline}
 .card h4 .wid{font:400 11px var(--mono);color:var(--muted);margin-left:6px;white-space:nowrap}
 .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 .tag{display:inline-flex;align-items:center;gap:5px;border-radius:6px;padding:1px 7px;font:500 11px/18px var(--body);background:var(--soft);border:1px solid var(--line);color:var(--text);white-space:nowrap}
@@ -320,7 +320,7 @@ const cardHtml = (a, served) => {
   const reply = replyable ? ui.replyFormHtml(a.key) : '';
   const peek = replyable ? ui.peekButtonHtml(a.key) : '';
   const sprite = spriteHtml(spriteKind({ status: a.status, live }), a.id);
-  return `<div class="card ${cls}" data-id="${esc(a.key)}" data-profile="${esc(a.profile)}">${sprite}<h4>${esc(a.tab)}${wid}</h4>${meta}${goal}${note}${a.flags.map((f) => `<div class="warn">⚠ ${esc(f)}</div>`).join('')}${reply}<div class="foot"><span class="age" data-ago="${esc(a.key)}" data-long></span><span class="acts">${peek}${close}${copy}</span></div></div>`;
+  return `<div class="card ${cls}" data-id="${esc(a.key)}" data-profile="${esc(a.profile)}">${sprite}<h4>${served ? `<a href="#chat/${esc(encodeURIComponent(a.key))}">${esc(a.tab)}</a>` : esc(a.tab)}${wid}</h4>${meta}${goal}${note}${a.flags.map((f) => `<div class="warn">⚠ ${esc(f)}</div>`).join('')}${reply}<div class="foot"><span class="age" data-ago="${esc(a.key)}" data-long></span><span class="acts">${peek}${close}${copy}</span></div></div>`;
 };
 
 const FILTERS_HTML = `<div class="filters"><button class="chip" data-range="today">Today</button><button class="chip" data-range="7">7 days</button><button class="chip" data-range="30">30 days</button><button class="chip" data-range="all">All</button><button class="chip" data-range="custom">Custom</button>
@@ -371,8 +371,8 @@ const laneSummary = (items, reviewCount = 0, draftCount = 0) =>
     .map(([count, one, many]) => `${count} ${count === 1 ? one : many}`)
     .join(' · ') || 'nothing open';
 
-// Option 3 of the two-coordinator review: one swimlane per profile, each with its own coordinator
-// console. A lane collapses to its header (summary and console stay), remembered per browser.
+// Option 3 of the two-coordinator review: one swimlane per profile. A lane collapses to its header
+// (the summary stays), remembered per browser.
 const lanesHtml = (items, profiles, served, reviews = [], drafts = []) => {
   const reviewLane = (profiles.find((p) => p.name === PRIMARY_PROFILE) || profiles[0]).name;
   return profiles
@@ -419,7 +419,7 @@ function drawerHtml(a, more) {
   const notes = more.error ? '<div class="askbox blocked">' + esc(more.error) + '</div>' : !more.notes ? '<div class="hint" role="status">Loading\u2026</div>'
     : '<div class="tl">' + (more.notes.length ? more.notes.slice().reverse().map(([t, n]) => '<div><b>' + esc(t) + '</b>' + (more.notesHtml ? n : esc(n)) + '</div>').join('') : '<div>no notes yet</div>') + '</div>';
   return \`
-    <div class="dhead"><span class="pill"><span class="dot s-\${a.status}"></span>\${LABEL[a.status]}\${a.win !== '-' ? ' \\u00b7 ' + esc(a.win) + ' \\u00b7 ' + esc(a.pane) : ''}</span><button class="x" title="Close (Esc)">\\u2715</button></div>
+    <div class="dhead"><span class="pill"><span class="dot s-\${a.status}"></span>\${LABEL[a.status]}\${a.win !== '-' ? ' \\u00b7 ' + esc(a.win) + ' \\u00b7 ' + esc(a.pane) : ''}</span><button class="x" aria-label="Close" title="Close (Esc)">\\u2715</button></div>
     <h2>\${esc(a.tab)}</h2>\${a.goal ? '<div class="goal">' + esc(a.goal) + '</div>' : ''}\${ask}
     \${a.flags.map((f) => '<div class="askbox flag">\\u26a0 ' + esc(f) + '</div>').join('')}\${files}
     <div class="kv"><span>Task id</span><span>\${esc(a.id)}</span>\${(a.tickets || []).length ? '<span>Tickets</span><span>' + a.tickets.map((k) => '<a class="tag jira" href="' + esc(JIRA_BROWSE + k) + '" target="_blank" rel="noopener noreferrer">' + esc(k) + '</a>').join(' ') + '</span>' : ''}<span>Workdir</span><span>\${esc(a.where)}</span>
@@ -430,30 +430,64 @@ function drawerHtml(a, more) {
     \${(a.snapshot || []).length ? '<h5>Pane snapshot \\u00b7 ' + esc(GENERATED_AT) + '</h5><pre>' + a.snapshot.map(snapshotLine).join('\\n') + '</pre><div class="hint">Last lines of tmux capture-pane. A \\u276f line may be Claude\\'s grey suggestion, not text the worker typed.</div>' : ''}
     \${jump ? '<div class="cmd desktop-only"><code>' + esc(jump) + '</code><button class="btn" data-copy="' + esc(jump) + '">Copy</button>' + terminalLinkHtml(a, 'btn') + '</div>' : ''}\`;
 }
+// One drawer for tasks, reviews and drafts. What it covers comes back on close: the address and the focus.
 let drawerTurn = 0;
-function openDrawer(id) {
+let drawerGone = null;
+let drawerReturn = { hash: '', focus: null };
+const drawerIsOpen = () => document.body.classList.contains('open');
+// An address that names a drawer has no screen of its own to go back to.
+function screenHash() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  if (/^(review|draft)\\//.test(h)) return '#board';
+  if (!Object.hasOwn(ITEMS, h)) return location.hash;
+  return document.body.classList.contains('served') ? '#chat/' + encodeURIComponent(h) : '';
+}
+function leaveDrawer() {
   drawerTurn += 1;
-  if (id.startsWith('review/')) { if (window.openReviewDrawer) window.openReviewDrawer(id); return; }
-  if (id.startsWith('draft/')) { if (window.openDraftDrawer) window.openDraftDrawer(id); return; }
-  const a = ITEMS[id]; if (!a) return;
-  document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
-  drawer.innerHTML = drawerHtml(a, a);
+  const gone = drawerGone;
+  drawerGone = null;
+  if (gone) gone();
+}
+const focusClose = () => { const x = drawer.querySelector('.x'); if (x) x.focus(); };
+// Returns the turn to pass to fillDrawer() once the rest has loaded.
+function showDrawer({ kind = '', id, html, onClose = null }) {
+  leaveDrawer();
+  if (!drawerIsOpen()) drawerReturn = { hash: screenHash(), focus: document.activeElement };
+  drawerGone = onClose;
+  drawer.className = ('drawer ' + kind).trim();
+  drawer.innerHTML = html;
+  drawer.inert = false;
   document.body.classList.add('open');
+  document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
   history.replaceState(null, '', '#' + encodeURIComponent(id));
-  if (window.dashboardDrawerOpened) window.dashboardDrawerOpened(a);
-  if (window.readTaskDetails) loadDetails(a, drawerTurn);
+  focusClose();
+  return drawerTurn;
 }
-// The answer counts only while the same opening of the drawer is still on screen.
-async function loadDetails(a, turn) {
-  const more = await window.readTaskDetails(a.key).catch((err) => ({ error: err.message }));
-  if (turn === drawerTurn) drawer.innerHTML = drawerHtml(a, more);
+// A late answer counts only while the same opening of the drawer is still on screen.
+function fillDrawer(turn, html) {
+  if (turn !== drawerTurn) return;
+  const hadFocus = drawer.contains(document.activeElement);
+  drawer.innerHTML = html;
+  if (hadFocus) focusClose();
 }
-function closeDrawer() {
-  drawerTurn += 1;
-  if (window.dashboardDrawerClosed) window.dashboardDrawerClosed();
+function closeDrawer({ keepAddress = false } = {}) {
+  if (!drawerIsOpen()) return;
+  leaveDrawer();
   document.body.classList.remove('open');
+  drawer.inert = true;
   document.querySelectorAll('.card.sel').forEach((c) => c.classList.remove('sel'));
-  history.replaceState(null, '', location.pathname + (window.dashboardRouteHash ? window.dashboardRouteHash() : ''));
+  if (!keepAddress) history.replaceState(null, '', location.pathname + drawerReturn.hash);
+  if (drawerReturn.focus && drawerReturn.focus.focus) drawerReturn.focus.focus({ preventScroll: true });
+}
+async function openDrawer(id) {
+  if (id.startsWith('review/')) return window.openReviewDrawer && window.openReviewDrawer(id);
+  if (id.startsWith('draft/')) return window.openDraftDrawer && window.openDraftDrawer(id);
+  if (!Object.hasOwn(ITEMS, id)) return;
+  const a = ITEMS[id];
+  const turn = showDrawer({ id, html: drawerHtml(a, a) });
+  if (!window.readTaskDetails) return;
+  const more = await window.readTaskDetails(id).catch((err) => ({ error: err.message }));
+  fillDrawer(turn, drawerHtml(a, more));
 }
 const FILTER_KEY = 'agents.doneFilter';
 const readFilter = () => { try { return JSON.parse(localStorage.getItem(FILTER_KEY)) || { range: 'today' }; } catch (_) { return { range: 'today' }; } };
@@ -521,7 +555,7 @@ document.addEventListener('click', (e) => {
   const card = e.target.closest('.card');
   if (card) return window.openChat && ITEMS[card.dataset.id] ? window.openChat(card.dataset.id) : openDrawer(card.dataset.id);
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) closeDrawer(); });
 paintAges();
 applyFilter();
 applyCollapsed(readCollapsed());
@@ -602,7 +636,6 @@ const render = (items, options = {}) => {
   const shell = Boolean(served);
   const loops = (served && served.loops) || [];
   const drafts = served ? options.drafts || [] : [];
-  const filesButton = served && served.files && !shell ? '<a class="btn quiet" href="/files">Files</a>' : '';
   const parts = shell ? options.parts || withVersions(boardParts(items, { ...options, drafts })) : null;
   const board = parts ? parts.board : laned ? lanesHtml(items, profiles, null, options.reviews || []) : boardHtml(items, null, '', options.reviews || []);
   return `<!doctype html>
@@ -615,11 +648,11 @@ ${faviconLink(items)}
 <style>${css}${ui.actionsCss}${spriteCss}${reviewsCss}${jiraCss}${served ? reviewDrawerCss + shellCss + loopsCss + draftsCss + sidebarCss + chatCss : ''}${served && served.files ? filesCss : ''}</style>
 <script${nonce}>${themeHeadScript};document.documentElement.style.setProperty('--shimmer-delay', -(Date.now() % ${SHIMMER_MS}) + 'ms');</script></head><body${served ? ` class="served${served.remote ? ' remote' : ''}"` : ''}>
 ${shell ? `<div class="shell">${sidebarHtml({ list: parts.sidebar, navHtml: sideNavHtml({ files: Boolean(served.files) }), loopsHtml: sideLoopsHtml(loops) })}<div class="main"><section class="chatview"></section><div class="boardarea" hidden>` : ''}
-<div class="topbar"><div class="brand"><h1>${shell ? 'Board' : 'Agents'}</h1><span class="pill">coordinator ledger + tmux</span></div><div class="right">${actions}${filesButton}<div class="meta">snapshot <span data-snapshot>${generatedAt}</span> · ${shell ? 'updates' : 'reloads'} every ${reloadNote}</div>${shell ? '' : themeButtonHtml}<a class="btn" id="refresh" href="${refreshHref}">↻ Refresh</a></div></div>
+<div class="topbar"><div class="brand"><h1>${shell ? 'Board' : 'Agents'}</h1><span class="pill">coordinator ledger + tmux</span></div><div class="right">${actions}<div class="meta">snapshot <span data-snapshot>${generatedAt}</span> · ${shell ? 'updates' : 'reloads'} every ${reloadNote}</div>${shell ? '' : themeButtonHtml}<a class="btn" id="refresh" href="${refreshHref}">↻ Refresh</a></div></div>
 ${spriteDefsHtml(shell ? Object.keys(SPRITES) : items.map((a) => spriteKind({ status: a.status, live: a.win !== '-' })))}
 ${shell ? `<div class="boardbody">${board}</div></div><section class="loopview" hidden></section>${served.files ? filesViewHtml(profiles) : ''}</div></div>${tabBarHtml({ loops, files: Boolean(served.files) })}` : board}
-<div class="scrim"></div><aside class="drawer"></aside>${served ? '<div class="toast" role="status" aria-live="polite"></div>' : ''}
-<script${nonce}>${PAGE_LIB}${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? `const VERSIONS = ${JSON.stringify(parts.versions)};` + ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
+<div class="scrim"></div><aside class="drawer" role="dialog" aria-label="Details" inert></aside>${served ? ui.servedNoticesHtml : ''}
+<script${nonce}>${PAGE_LIB}${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? `const VERSIONS = ${JSON.stringify(parts.versions)};` + ui.actionsClientScript(served.csrf) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
 };
 
 const writePage = (stateDir, out, options = {}) => {
