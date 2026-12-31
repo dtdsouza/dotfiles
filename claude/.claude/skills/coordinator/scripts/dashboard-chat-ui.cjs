@@ -8,12 +8,16 @@ const { renderMarkdown } = require('./dashboard-markdown.cjs');
 const { sidebarScript } = require('./dashboard-sidebar-ui.cjs');
 
 const CHAT_POLL_MS = 4000;
+const { ACCEPT, MAX_FILES, MAX_FILE_BYTES } = require('./dashboard-uploads.cjs');
 const CLIENT = fs.readFileSync(path.join(__dirname, 'dashboard-chat-client.js'), 'utf8');
+const ATTACH_CLIENT = fs.readFileSync(path.join(__dirname, 'dashboard-attach-client.js'), 'utf8');
 
 const chatScript = `
 ${renderMarkdown.toString()}
 const CHAT = ${JSON.stringify({ pollMs: CHAT_POLL_MS, primary: PRIMARY_PROFILE })};
+const ATTACH = ${JSON.stringify({ accept: ACCEPT, maxFiles: MAX_FILES, maxBytes: MAX_FILE_BYTES })};
 ${sidebarScript('openDrawer')}
+${ATTACH_CLIENT}
 ${CLIENT}`;
 
 const chatCss = `
@@ -35,7 +39,13 @@ const chatCss = `
 .livenow{display:flex;align-items:center;gap:9px;font-size:13px;color:var(--muted)}.livenow i{width:8px;height:8px;border-radius:50%;background:#6fae1c;flex:none;animation:livenow 1.4s infinite}@keyframes livenow{50%{opacity:.25}}
 .note{color:var(--muted);font-size:13px;text-align:center;padding:8px 14px}.cend{border-top:1px solid var(--line);padding:16px}.cerr{color:var(--red);font-size:13px;text-align:center;padding:6px}
 .term{border:0;border-radius:0;min-height:100%;background:#10172a;color:#d7deee}
-.reply.comp{width:calc(100% - 32px);max-width:760px;margin:8px auto 14px;padding:5px 5px 5px 16px;border-radius:18px;background:var(--bg);flex:none}.reply.comp input{font-size:14px}.reply.comp .btn{border:0;border-radius:13px;background:#2f5bff;color:#fff;padding:9px 18px}
+.reply.comp{width:calc(100% - 32px);max-width:760px;margin:8px auto 14px;padding:5px;border-radius:18px;background:var(--bg);flex:none;flex-wrap:wrap}.reply.comp input{font-size:14px}.reply.comp .btn{border:0;border-radius:13px;background:#2f5bff;color:#fff;padding:9px 18px}
+.attach{border:0;background:none;color:var(--muted);width:36px;height:36px;border-radius:12px;font:400 24px/1 var(--body);cursor:pointer;flex:none}.attach:hover{color:var(--fg);background:var(--soft)}
+.chips{flex:0 0 100%;display:flex;flex-wrap:wrap;gap:6px;padding:4px 4px 2px}.chips[hidden]{display:none}.fchip{display:inline-flex;align-items:center;gap:6px;max-width:100%;border:1px solid var(--line);border-radius:10px;padding:2px 2px 2px 10px;font-size:12.5px;background:var(--surface);color:var(--fg)}.fchip b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fchip small{color:var(--muted);white-space:nowrap}.fchip button{border:0;background:none;color:var(--muted);width:28px;height:28px;font-size:16px;cursor:pointer;flex:none}
+.me .sent{display:block;width:fit-content;max-width:100%;border:1px solid var(--edge);border-radius:8px;padding:2px 9px;margin-top:6px;font-size:13px}.me .sent:first-child{margin-top:0}
+body:has(.chatview:not([hidden]) form.comp) .toast{bottom:190px}
+.chatview.dropping .cbody{outline:2px dashed #2f5bff;outline-offset:-10px}
+@media (max-width:640px),(pointer:coarse){.attach,.fchip button{width:44px;height:44px}}
 @media (max-width:640px){body[data-view=chat]{padding-bottom:0!important}body[data-view=chat] .tabbar{display:none}
 body[data-view=chat] .main,.chatview{height:calc(100dvh - var(--banner,0px))}.chead{padding:8px 10px;gap:8px}.backb{display:grid;place-items:center;width:36px;height:44px;font-size:28px;color:var(--text);text-decoration:none;flex:none}
 .chead .pill,.chead .desktop-only,.facts span:nth-child(n+2){display:none}.ct h2{font:600 15px/1.25 var(--body);white-space:normal;overflow-wrap:anywhere}.cseg button{padding:9px 10px;font-size:12px}.chead .mini2{padding:9px 10px}.chead .mini2[data-close],.cseg button.on{display:none}.chead .aspr{zoom:.5;margin:0}.msgs{padding:18px 15px}.reply.comp{width:calc(100% - 20px);margin:6px auto calc(10px + env(safe-area-inset-bottom))}.reply.comp input{font-size:16px}}

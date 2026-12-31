@@ -6,6 +6,8 @@ On the phone, each live worker card has a **reply box** (types into that worker'
 
 The page opens on the list of agents, folded by group. A tap opens that agent's **chat** (its conversation as readable text, with a message box); **Terminal** in the chat header shows the live pane instead, and **Details** opens the drawer with notes and files. The Kanban is the **Board** tab.
 
+**Sending files.** The **+** in a chat's message box adds up to 5 files (images, PDF, CSV, Excel, Word, text, logs, JSON; 20 MB each); on the laptop, pasting a screenshot or dropping a file works too. They leave the browser only on Send. The agent gets the message and the place of each file, and opens the files itself, so their content goes to Claude (or Codex) like anything else it reads.
+
 When the server does not answer or was restarted, a bar at the top says **Not connected, last update HH:MM** with a **Reload** button. The page never reloads on its own, so a half-written message is not lost; the bar goes away with the next answer. When only tmux does not answer, the bar says so and the last good board stays. A line at the top of the list names task records or group settings that could not be read.
 
 The **Files** entry in the sidebar (desktop) or the bottom tab bar (phone) lists the workers' HTML reports, videos and PDFs, newest first, with the task each belongs to. Each task's drawer lists its own files, and the artifact paths in its ledger notes (`file://...`, `~/...`, `.claude/tmp/...`) become links. A file opens in a new tab: HTML as the report itself, a video in a player page (`<video controls playsinline>`, seekable), Markdown as plain text.
@@ -82,6 +84,11 @@ Discovery is the default because it follows a machine rename after a restart and
   - Texts are the agent's own words, so they can still quote something private. Well-known token shapes are replaced with `[hidden]`, but that is a safety net, not a guarantee: the list is in `scripts/transcripts.cjs`, and a secret without a known shape is shown as it is.
   - The page renders everything as escaped text with a small Markdown subset; only `http(s)` links become links, opened with `noopener noreferrer`.
 - **Audit log.** Every message typed into a pane (replies and coordinator messages) is appended to `~/.local/state/agentctl/dashboard-audit.jsonl` (0600) as `{at, task, source, text}`. `source` is `local` or `tailnet:<login>`.
+- **Files sent to an agent are saved on this PC, and nothing more.** `POST /api/upload?id=<task>` or `?profile=<name>` takes one file as `application/octet-stream`, behind the same checks and the same 30-a-minute budget as every action.
+  - The browser gives a file name and never a folder. The server picks the folder (`uploads/` beside the task's brief, or in the profile's ledger for its coordinator; 0700, a symlink is refused) and rewrites the name to plain characters with a date and a random part. Files are 0600 and are never run, served back or logged; a script, page, archive, empty file or image that is not an image is refused.
+  - A file is kept aside until a message for the same agent names it by a random one-time id. If the agent cannot take the message, or no message comes within 30 minutes, it is deleted.
+  - Sent files are deleted after 30 days, checked at every server start and once a day.
+  - The conversation shows only the file names. The audit log also holds the place of each file.
 
 ## Loops security model
 
@@ -153,6 +160,7 @@ viewer; no proxy or tailnet policy change is needed.
 
 - iOS Safari and Android Chrome keep the `SameSite=Strict` cookie after the key redirect and after a home-screen launch.
 - The chat view: the keyboard does not cover the message box, and back returns to the list.
+- **+** in a chat offers the camera, the photo library and Files, and a photo arrives as JPEG.
 - The keyboard does not cover the reply box, and Terminal scrolls while it refreshes.
 - The Not connected bar stays below the phone's status bar.
 - The review panel opens full screen with the Approve bar pinned above the home indicator, and long findings and snippets scroll inside it (not checked in a browser yet: the headless browser does not start in the agent sandbox).

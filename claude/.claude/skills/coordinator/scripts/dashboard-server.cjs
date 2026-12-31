@@ -21,6 +21,7 @@ const { VIEW_PREFIX, createSigner, handleView } = require('./dashboard-files-ser
 const { decorateTask, listFiles } = require('./dashboard-files-ui.cjs');
 const { DEFAULT_DECIDE, approveReview, readReviews, reviewStatus, reviewsFile, validTarget } = require('./dashboard-reviews.cjs');
 const { reviewDetail } = require('./dashboard-review-detail.cjs');
+const { DAY_MS, attachmentNote, createUploads, sweepUploads } = require('./dashboard-uploads.cjs');
 const { claudeDirOf, findTranscript, readConversation } = require('./transcripts.cjs');
 const { loadLoops } = require('./loops-registry.cjs');
 const { createLoopsApi } = require('./loops-api.cjs');
@@ -180,14 +181,27 @@ const taskScope = (context, profile) => ({ stateDir: profile.stateDir, profile: 
 
 const withProfile = (profile, result) => (result && typeof result === 'object' ? { ...result, profile: profile.name } : result);
 
+// Who a file or a message is for: a task, or the coordinator of a profile.
+const taskTarget = (context, key) => {
+  const { profile, id } = taskOf(context, key);
+  return { key: taskKey(profile.name, id), stateDir: profile.stateDir, profile, id };
+};
+const coordinatorTarget = (context, name) => {
+  const profile = profileOf(context, name);
+  return { key: `:coordinator:${profile.name}`, stateDir: profile.stateDir, profile };
+};
+const noteOf = (files) => (files.length ? attachmentNote(files) : '');
+
 const ROUTES = {
   '/api/message': (context, body) => {
-    const profile = profileOf(context, body.profile);
-    return actions.sendToCoordinator(body.text, coordinatorScope(context, profile)).then((r) => withProfile(profile, r));
+    const target = coordinatorTarget(context, body.profile);
+    const type = (files) => actions.sendToCoordinator(body.text, coordinatorScope(context, target.profile), actions.MESSAGE_PREFIX, noteOf(files));
+    return context.uploads.sendWith(body.files, target, type).then((r) => withProfile(target.profile, r));
   },
   '/api/reply': (context, body) => {
-    const { profile, id } = taskOf(context, body.id);
-    return actions.replyToTask(taskScope(context, profile), id, body.text).then((r) => withProfile(profile, r));
+    const target = taskTarget(context, body.id);
+    const type = (files) => actions.replyToTask(taskScope(context, target.profile), target.id, body.text, noteOf(files));
+    return context.uploads.sendWith(body.files, target, type).then((r) => withProfile(target.profile, r));
   },
   '/api/coordinator/focus': (context, body) => actions.focusCoordinator(coordinatorScope(context, profileOf(context, body.profile))),
   '/api/tabs/close': (context, body) => {
@@ -219,7 +233,7 @@ const auditTyped = (context, result) => {
 const REFUSED = {
   origin: { status: 403, error: 'Cross-origin request refused.' },
   site: { status: 403, error: 'Cross-site request refused.' },
-  type: { status: 415, error: 'JSON only.' },
+  type: { status: 415, error: 'This kind of request body is not accepted.' },
   cookie: { status: 401, error: 'Missing or wrong key cookie.' },
   token: { status: 403, error: 'Missing or wrong dashboard token.', reload: true },
 };
@@ -234,10 +248,10 @@ const refuseSecrets = (req, { key, csrf }) => {
 
 // The order matters: every check that needs no secret runs first, so a cross-site or rebinding
 // request is turned away before it can probe the cookie or the CSRF token.
-const refuseAction = (req, context) => {
+const refuseAction = (req, context, bodyType = /^application\/json(;|$)/i) => {
   if (!context.origins.has(req.headers.origin || '')) return REFUSED.origin;
   if (isCrossSite(req)) return REFUSED.site;
-  if (!/^application\/json(;|$)/i.test(req.headers['content-type'] || '')) return REFUSED.type;
+  if (!bodyType.test(req.headers['content-type'] || '')) return REFUSED.type;
   return refuseSecrets(req, context);
 };
 
@@ -250,7 +264,28 @@ const refuseRead = (req, context) => {
   return refuseSecrets(req, context);
 };
 
+const UPLOAD_PATH = '/api/upload';
+const UPLOAD_TYPE = /^application\/octet-stream$/i;
+// One file, kept aside until a message names it. Neither its name nor its content is logged.
+const handleUpload = async (req, res, context) => {
+  const refusal = refuseAction(req, context, UPLOAD_TYPE);
+  if (refusal) return sendRefusal(res, refusal);
+  if (!context.allowAction()) return send(res, 429, { ok: false, error: 'Too many actions; wait a minute.' });
+  const params = context.url.searchParams;
+  try {
+    const target = params.has('id') ? taskTarget(context, params.get('id')) : coordinatorTarget(context, params.get('profile'));
+    if (target.id) actions.checkTaskReady(taskScope(context, target.profile), target.id);
+    else actions.checkCoordinatorReady(coordinatorScope(context, target.profile));
+    return send(res, 200, { ok: true, ...(await context.uploads.save(req, target, params.get('name'))) });
+  } catch (err) {
+    if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
+    console.error(`[dashboard] receiving a file failed (${err.code || err.name})`);
+    return send(res, 500, { ok: false, error: 'The file could not be saved.' });
+  }
+};
+
 const handleAction = async (req, res, context) => {
+  if (context.url.pathname === UPLOAD_PATH) return handleUpload(req, res, context);
   const route = ROUTES[context.url.pathname];
   if (!route) return send(res, 404, { ok: false, error: 'Unknown action.' });
   const refusal = refuseAction(req, context);
@@ -460,7 +495,7 @@ const createDashboardServer = ({ stateDir, profiles = null, key, tailnet = null,
   const csrf = crypto.randomBytes(32).toString('base64url');
   const allowAction = createRateLimiter(RATE_MAX_ACTIONS);
   const allowPeek = createRateLimiter(RATE_MAX_PEEKS);
-  const settings = { stateDir, profiles: knownProfiles, key, csrf, allowAction, allowPeek, auditFile, files, reviews, loops };
+  const settings = { stateDir, profiles: knownProfiles, key, csrf, allowAction, allowPeek, auditFile, files, reviews, loops, uploads: createUploads() };
   const base = { ...settings, shared: createSharedReads(settings, shareMs) };
   const handleRequest = async (req, res) => {
     const port = server.address().port;
@@ -527,6 +562,7 @@ const main = () => {
       console.error('[dashboard] regenerating the file failed:', err.message);
     }
   };
+  const sweep = () => sweepUploads(profiles.map((p) => p.stateDir));
   server.on('error', (err) => {
     console.error(`[dashboard] cannot listen on ${HOST}:${portFromEnv()}: ${err.message}`);
     process.exit(1);
@@ -534,6 +570,8 @@ const main = () => {
   server.listen(portFromEnv(), HOST, () => {
     regenerate();
     setInterval(regenerate, refreshSeconds * 1000);
+    sweep();
+    setInterval(sweep, DAY_MS);
     console.log(`[dashboard] serving on http://${HOST}:${portFromEnv()}/ (open the keyed URL from \`agentctl.sh dashboard --url\`)`);
     console.log(`[dashboard] profiles: ${profiles.map((p) => `${p.name} (${p.stateDir})`).join(', ')}`);
     console.log(

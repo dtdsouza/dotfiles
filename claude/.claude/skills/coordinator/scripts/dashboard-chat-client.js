@@ -5,7 +5,7 @@ const chatView = document.querySelector('.chatview');
 const phoneWidth = matchMedia('(max-width: 640px)');
 
 // Conversation.
-// pending: { text, sentAt, newestAt } of a message sent but not yet in the conversation.
+// pending: { text, files, sentAt, newestAt } of a message sent but not yet in the conversation.
 const NO_CHAT = { key: '', version: '', mode: 'chat', data: null, pending: null, timer: 0 };
 const SEEN_CHATS = 12;
 // The last conversations read, so opening one again shows it at once.
@@ -29,8 +29,9 @@ function reportHtml(e) {
   return '<' + tag + ' class="upd u-' + esc(e.status) + '"' + (target ? ' href="' + esc(routeOf(prefix + e.from)) + '"' : '') + '><span class="uh"><b>' + esc(e.from) + '</b> ' + (REPORT_LABEL[e.status] || '') + '</span><span class="ub">' + esc(e.text) + '</span></' + tag + '>';
 }
 const askHtml = (e) => '<div class="ask' + (e.answered ? ' answered' : '') + '"><b>' + (e.answered ? 'Question, answered' : 'Needs your answer') + '</b>' + e.questions.map((q) => '<p>' + esc(q.question) + '</p><ul>' + q.options.map((o) => '<li>' + esc(o) + '</li>').join('') + '</ul>').join('') + (e.answered ? '' : '<small>Choose an option in the terminal.</small>') + '</div>';
+const mineHtml = (e, look) => '<div class="' + look + '">' + esc(e.text) + (e.files || []).map((name) => '<span class="sent">' + esc(name) + '</span>').join('') + '</div>';
 const ENTRY = {
-  me: (e) => '<div class="me">' + esc(e.text) + '</div>',
+  me: (e) => mineHtml(e, 'me'),
   task: () => '<div class="me task"><b>Task</b> ' + esc((itemOf(chat.key) || {}).goal || 'Work on the brief.') + '</div>',
   agent: (e) => '<div class="ai">' + renderMarkdown(e.text) + '</div>',
   work: (e) => '<details class="work" data-at="' + e.at + '"><summary>Worked for ' + duration(e.seconds) + ' · ' + e.steps.length + (e.steps.length === 1 ? ' step' : ' steps') + '</summary><ol>' + e.steps.map((s) => '<li>' + esc(s) + '</li>').join('') + '</ol></details>',
@@ -69,7 +70,7 @@ function chatHtml(d) {
   const last = [...d.entries].reverse().find((e) => e.kind === 'work');
   return '<div class="msgs">' + (d.truncated ? '<p class="note">Older messages are in the terminal.</p>' : '') + d.entries.map((e) => ENTRY[e.kind](e)).join('')
     + (d.reason ? '<p class="note">' + esc(d.reason) + '</p>' : '')
-    + (chat.pending ? '<div class="me pending">' + esc(chat.pending.text) + '</div>' : '')
+    + (chat.pending ? mineHtml(chat.pending, 'me pending') : '')
     + (d.dialog ? '<div class="ask"><b>Waiting in the terminal</b><p>A menu or permission question is open. Answer it in the terminal.</p></div>' : '')
     + (d.busy ? '<div class="livenow"><i></i>Working' + (last ? ': ' + esc(last.steps[last.steps.length - 1]) : '') + '</div>' : '') + '</div>';
 }
@@ -105,7 +106,7 @@ function showChat(key, mode) {
   clearInterval(chat.timer);
   chat = { key, mode: mode || 'chat', version: '', data: null, pending: null, painted: '', timer: pollChat() };
   chatView.innerHTML = '<header class="chead"></header><div class="cbody"><p class="note">Loading…</p></div><p class="cerr" role="status" hidden></p>'
-    + (canReply(key) ? '<form class="reply comp" data-reply="' + esc(replyKey(key)) + '" autocomplete="off"><input name="text" maxlength="2000" placeholder="Message ' + esc(chatName(key)) + '" aria-label="Message ' + esc(chatName(key)) + '" enterkeyhint="send"><button class="btn" type="submit">Send</button></form>' : '<p class="note cend">This agent is closed. Open Details to resume it.</p>');
+    + (canReply(key) ? '<form class="reply comp" data-reply="' + esc(replyKey(key)) + '" autocomplete="off">' + ATTACH_HTML + '<input name="text" maxlength="2000" placeholder="Message ' + esc(chatName(key)) + '" aria-label="Message ' + esc(chatName(key)) + '" enterkeyhint="send"><button class="btn" type="submit">Send</button></form>' : '<p class="note cend">This agent is closed. Open Details to resume it.</p>');
   activeKey = key;
   paintHead();
   applyList();
@@ -156,7 +157,7 @@ chatView.addEventListener('click', (e) => {
 chatView.addEventListener('reply-sent', (e) => {
   if (chat.mode === 'chat' && chat.data) {
     const newestAt = Math.max(0, ...chat.data.entries.filter((entry) => entry.kind === 'me').map((entry) => entry.at));
-    chat = { ...chat, pending: { text: e.detail.text, sentAt: Date.now(), newestAt } };
+    chat = { ...chat, pending: { text: e.detail.text, files: e.detail.files, sentAt: Date.now(), newestAt } };
     paintBody(chatHtml(chat.data), true);
   }
   refreshChat(true);
