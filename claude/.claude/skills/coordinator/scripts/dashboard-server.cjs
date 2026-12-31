@@ -6,7 +6,8 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
-const { DEFAULT_PORT, css, collectProfileItems, render, writePage } = require('./dashboard.cjs');
+const zlib = require('zlib');
+const { DEFAULT_PORT, css, collectProfileItems, boardParts, render, writePage } = require('./dashboard.cjs');
 const actions = require('./dashboard-actions.cjs');
 const { PRIMARY_PROFILE, loadProfiles, taskKey, parseTaskKey } = require('./profiles.cjs');
 const { sessionProfilesOf } = require('./task-tabs.cjs');
@@ -14,9 +15,11 @@ const { classifyRequest, loadTailnetConfig } = require('./dashboard-tailnet.cjs'
 const { loadFilePolicy } = require('./dashboard-files-policy.cjs');
 const { createArtifactIndex } = require('./dashboard-files-index.cjs');
 const { VIEW_PREFIX, createSigner, handleView } = require('./dashboard-files-serve.cjs');
-const { decorateItems, filesPageHtml } = require('./dashboard-files-ui.cjs');
+const { sidebarListHtml } = require('./dashboard-sidebar-ui.cjs');
+const { decorateItems, listFiles } = require('./dashboard-files-ui.cjs');
 const { DEFAULT_DECIDE, approveReview, readReviews, reviewStatus, reviewsFile, validTarget } = require('./dashboard-reviews.cjs');
 const { reviewDetail } = require('./dashboard-review-detail.cjs');
+const { claudeDirOf, findTranscript, readConversation } = require('./transcripts.cjs');
 const { loadLoops } = require('./loops-registry.cjs');
 const { createLoopsApi } = require('./loops-api.cjs');
 
@@ -84,6 +87,13 @@ const send = (res, status, body, headers = {}) => {
     ...headers,
   });
   res.end(isJson ? JSON.stringify(body) : body);
+};
+
+// The board is close to 1 MB of repetitive markup, refreshed on phones too.
+const sendPacked = (req, res, body) => {
+  if (!/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return send(res, 200, body);
+  res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' });
+  return res.end(zlib.gzipSync(JSON.stringify(body), { level: 5 }));
 };
 
 const pageCsp = (nonce) =>
@@ -306,26 +316,85 @@ const handleLoopRead = async (req, res, context, read) => {
 
 const keyCookie = (key, secure) => `${COOKIE}=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${COOKIE_MAX_AGE_SECONDS}${secure ? '; Secure' : ''}`;
 
-// Opening the list mints view links, so it takes the cookie and refuses a navigation that another
-// site (or a sandboxed report, which counts as one) started.
 const loopLinksOf = (context) => (context.loops ? context.loops.loops.map((l) => ({ id: l.id, name: l.name, icon: l.icon })) : []);
 
-const handleFilesPage = (req, res, context) => {
-  const { files } = context;
-  if (!files) return send(res, 404, 'Not found');
+// Files is a screen of the dashboard page; its old address keeps working for bookmarks.
+const handleFilesAddress = (req, res, context) => {
+  if (!context.files) return send(res, 404, 'Not found');
   const site = req.headers['sec-fetch-site'];
   if (site && site !== 'same-origin' && site !== 'none') return send(res, 403, 'Cross-site request refused.');
   if (!safeEqual(readCookie(req.headers.cookie, COOKIE), context.key)) return send(res, 401, LOCKED_PAGE);
-  if (!context.allowPeek()) return send(res, 429, 'Too many refreshes; wait a minute.');
   const requested = context.url.searchParams.get('profile');
   if (requested !== null && requested !== 'all' && !context.profiles.some((p) => p.name === requested)) return send(res, 400, 'Unknown profile.');
-  const nonce = crypto.randomBytes(16).toString('base64');
-  const html = filesPageHtml({ stateDir: context.stateDir, profiles: context.profiles, ...files, nonce, baseCss: css, remote: context.via === 'tailnet', initialProfile: requested || '', loops: loopLinksOf(context) });
-  return send(res, 200, html, { 'Content-Security-Policy': pageCsp(nonce) });
+  return send(res, 303, '', { Location: requested ? `/#files/${requested}` : '/#files' });
+};
+
+const pageModel = (context) => {
+  const panes = actions.listPanes();
+  const keysOf = (pick) => new Set(context.profiles.flatMap((p) => [...pick(taskScope(context, p), panes)].map((id) => taskKey(p.name, id))));
+  const served = {
+    closable: keysOf(actions.closableTaskIds),
+    replyable: keysOf(actions.replyableTaskIds),
+    remote: context.via === 'tailnet',
+    files: Boolean(context.files),
+    loops: loopLinksOf(context),
+  };
+  const allItems = collectProfileItems(context.profiles, panes).map((a) => ({ ...a, closable: served.closable.has(a.key), replyable: served.replyable.has(a.key) }));
+  const items = context.profiles.flatMap((profile) => {
+    const own = allItems.filter((item) => item.profile === profile.name);
+    return context.files ? decorateItems(own, { stateDir: profile.stateDir, ...context.files, profile: profile.name }) : own;
+  });
+  const drafts = context.loops ? context.loops.allDrafts().map(({ loop, draft }) => ({ loop: loop.id, draft })) : [];
+  return { items, options: { served, profiles: context.profiles, reviews: readReviews(context.reviews.file), drafts } };
+};
+
+const readBoard = (context) => {
+  const { items, options } = pageModel(context);
+  const parts = boardParts(items, options);
+  const version = crypto.createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
+  return context.url.searchParams.get('since') === version ? { version, unchanged: true } : { ...parts, version };
+};
+
+// The request names a task or a profile, never a file; what leaves here is only what toEntries() keeps.
+const readChat = (context) => {
+  const params = context.url.searchParams;
+  const coordinator = params.get('coordinator');
+  const task = coordinator === null ? taskOf(context, params.get('id')) : null;
+  const profile = task ? task.profile : profileOf(context, coordinator);
+  const { meta, pane } = task ? actions.chatTask(taskScope(context, profile), task.id) : { meta: null, pane: actions.chatCoordinator(coordinatorScope(context, profile)) };
+  const state = { live: Boolean(pane), dialog: Boolean(pane && pane.dialog), busy: false, truncated: false, version: '', entries: [] };
+  const harness = pane && ['claude', 'codex'].includes(pane.command) ? pane.command : (meta && meta.harness) || profile.harness;
+  if (harness === 'codex') return { ...state, reason: 'This agent runs on Codex, so there is no chat view yet. Use Terminal.' };
+  const found = findTranscript({ claudeDir: claudeDirOf(profile), agentPid: pane && pane.agentPid, title: meta && meta.id, workdir: meta && meta.workdir });
+  if (!found) return { ...state, reason: 'No saved conversation was found for this agent.' };
+  const { entries, truncated, version } = readConversation(found.file);
+  const fresh = { ...state, busy: found.busy, truncated, version };
+  if (params.get('since') === version) return { live: fresh.live, dialog: fresh.dialog, busy: fresh.busy, version, unchanged: true };
+  return { ...fresh, entries };
+};
+
+// The list carries signed view links, so it sits behind the same gate as the chats.
+const readFiles = (context) => {
+  if (!context.files) throw new actions.ActionError('The file viewer is off.');
+  return listFiles({ profiles: context.profiles, ...context.files });
+};
+
+const CONTENT_READS = { '/api/chat': readChat, '/api/board': readBoard, '/api/files': readFiles };
+
+const handleContentRead = (req, res, context, read) => {
+  const refusal = refuseRead(req, context);
+  if (refusal) return send(res, refusal[0], { ok: false, error: refusal[1], reload: refusal[0] === 403 && /token/.test(refusal[1]) });
+  if (!context.allowPeek()) return send(res, 429, { ok: false, error: 'Too many refreshes; wait a minute.' });
+  try {
+    return sendPacked(req, res, { ok: true, ...read(context) });
+  } catch (err) {
+    if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
+    throw err;
+  }
 };
 
 const handlePage = (req, res, context) => {
-  if (context.url.pathname === '/files') return handleFilesPage(req, res, context);
+  if (context.url.pathname === '/files') return handleFilesAddress(req, res, context);
   if (context.url.pathname === '/api/peek') {
     return handlePeek(req, res, context, async () => {
       const { profile, id } = taskOf(context, context.url.searchParams.get('id'));
@@ -340,6 +409,7 @@ const handlePage = (req, res, context) => {
       actions.peekCoordinator(coordinatorScope(context, profileOf(context, context.url.searchParams.get('profile')))),
     );
   }
+  if (CONTENT_READS[context.url.pathname]) return handleContentRead(req, res, context, CONTENT_READS[context.url.pathname]);
   if (context.url.pathname !== '/') return send(res, 404, 'Not found');
   if (context.url.searchParams.has('key')) {
     if (!safeEqual(context.url.searchParams.get('key'), context.key)) return send(res, 401, LOCKED_PAGE);
@@ -347,24 +417,8 @@ const handlePage = (req, res, context) => {
   }
   if (!safeEqual(readCookie(req.headers.cookie, COOKIE), context.key)) return send(res, 401, LOCKED_PAGE);
   const nonce = crypto.randomBytes(16).toString('base64');
-  const panes = actions.listPanes();
-  const keysOf = (pick) => new Set(context.profiles.flatMap((p) => [...pick(taskScope(context, p), panes)].map((id) => taskKey(p.name, id))));
-  const served = {
-    csrf: context.csrf,
-    nonce,
-    closable: keysOf(actions.closableTaskIds),
-    replyable: keysOf(actions.replyableTaskIds),
-    remote: context.via === 'tailnet',
-    files: Boolean(context.files),
-  };
-  const allItems = collectProfileItems(context.profiles);
-  const items = context.profiles.flatMap((profile) => {
-    const own = allItems.filter((item) => item.profile === profile.name);
-    return context.files ? decorateItems(own, { stateDir: profile.stateDir, ...context.files, profile: profile.name }) : own;
-  });
-  const loops = loopLinksOf(context);
-  const drafts = context.loops ? context.loops.allDrafts().map(({ loop, draft }) => ({ loop: loop.id, draft })) : [];
-  const html = render(items, { served: { ...served, loops }, profiles: context.profiles, reviews: readReviews(context.reviews.file), drafts });
+  const { items, options } = pageModel(context);
+  const html = render(items, { ...options, served: { ...options.served, csrf: context.csrf, nonce } });
   return send(res, 200, html, { 'Content-Security-Policy': pageCsp(nonce) });
 };
 

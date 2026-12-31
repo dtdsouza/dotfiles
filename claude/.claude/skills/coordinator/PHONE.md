@@ -4,7 +4,9 @@ The served dashboard (`agentctl.sh dashboard --serve`, `127.0.0.1:47317`) can be
 
 On the phone, each live worker card has a **reply box** (types into that worker's Claude prompt, prefixed `[via dashboard]`) and a **Peek** button (the drawer shows the last 60 lines of that worker's pane, refreshed every 3 s while open). The **Coordinator** button in the header opens the same drawer for the coordinator, so its answers to your messages can be read on the phone. Copy jump, Open in terminal and Go to coordinator are hidden there: they only make sense on the PC.
 
-The **Files** entry in the nav rail (desktop) or the bottom tab bar (phone) lists the workers' HTML reports, videos and PDFs, newest first, with the task each belongs to. Each task's drawer lists its own files, and the artifact paths in its ledger notes (`file://...`, `~/...`, `.claude/tmp/...`) become links. A file opens in a new tab: HTML as the report itself, a video in a player page (`<video controls playsinline>`, seekable), Markdown as plain text.
+The page opens on the list of agents, folded by group. A tap opens that agent's **chat** (its conversation as readable text, with a message box); **Terminal** in the chat header shows the live pane instead, and **Details** opens the drawer with notes and files. The Kanban is the **Board** tab.
+
+The **Files** entry in the sidebar (desktop) or the bottom tab bar (phone) lists the workers' HTML reports, videos and PDFs, newest first, with the task each belongs to. Each task's drawer lists its own files, and the artifact paths in its ledger notes (`file://...`, `~/...`, `.claude/tmp/...`) become links. A file opens in a new tab: HTML as the report itself, a video in a player page (`<video controls playsinline>`, seekable), Markdown as plain text.
 
 ## One-time setup
 
@@ -69,11 +71,16 @@ Discovery is the default because it follows a machine rename after a restart and
 
   Replies get the same sanitizing and 2000-character cap as coordinator messages.
 - **The review panel reads, never reaches GitLab.** `GET /api/reviews/detail?ref=&head_sha=` sits behind the same read gate as peek (cookie, CSRF header, an `Origin` that must be ours if present, same-origin `Sec-Fetch-Site`, the 240-a-minute budget, `no-store`). The ref and sha must match an entry still waiting in the autoloop's `pending.json`, and its dir must resolve under the autoloop's `reviews/`. It reads only a fixed list of files there (`meta`, `findings`, `recheck`, `triage`, `posted`, `live`, and `context/` `mr.json`, `files.tsv`, `commits.txt`, `jira.md`), plus 17-line snippets from `context/files/`. The review session can write into that dir and the MR author steers it, so every file is opened only if its real path stays inside the dir (a planted symlink reads as missing), sizes are capped, the dir path is never returned, and the page renders every field as escaped text. What GitLab says now (state, head, pipeline, approvals, our threads) comes from the poller's `live.json`; the server and the phone make no GitLab call and hold no GitLab token. GitLab and Jira links on the page open in a new tab (`noopener noreferrer`); GitLab ones need the VPN.
+- **The chat view reads saved Claude conversations, read-only, with outputs removed on the server.** `GET /api/chat?id=<task>` or `?coordinator=<profile>` and `GET /api/board` (the sidebar and board lists) use the same read gate as peek, share its 240-a-minute budget and send `no-store`.
+  - The request names a task or a profile, never a file or a session. The server finds the conversation from the pane's own process or the ledger's task id and folder, under that profile's Claude folder (`AGENTCTL_CLAUDE_CONFIG_DIR`, else `~/.claude` or `~/.claude-<profile>`). It must be a regular file of this user whose real path stays inside `projects/`; symlinks are refused.
+  - What reaches the page: the user's messages, the agent's answers, reports between agents, questions with their options, and short step names ("Edited map.ts", or the agent's own description of a command). Command lines, command output, file contents, folder names in steps and thinking never leave `scripts/transcripts.cjs`; its tests hold that line.
+  - Texts are the agent's own words, so they can still quote something private. Well-known token shapes are replaced with `[hidden]`, but that is a safety net, not a guarantee.
+  - The page renders everything as escaped text with a small Markdown subset; only `http(s)` links become links, opened with `noopener noreferrer`.
 - **Audit log.** Every message typed into a pane (replies and coordinator messages) is appended to `~/.local/state/agentctl/dashboard-audit.jsonl` (0600) as `{at, task, source, text}`. `source` is `local` or `tailnet:<login>`.
 
 ## Loops security model
 
-The **Loops** area (desktop rail under **My loops**, phone tab **Loops**) shows and drives the background loops declared by manifests in `~/.config/agentctl/loops/<id>.json` (usually a symlink to the loop's `loop.json`). Manifests are read once when the server starts; a changed or new manifest needs a restart.
+The **Loops** area (desktop sidebar, phone tab **Loops**) shows and drives the background loops declared by manifests in `~/.config/agentctl/loops/<id>.json` (usually a symlink to the loop's `loop.json`). Manifests are read once when the server starts; a changed or new manifest needs a restart.
 
 - **Manifest validation** (`scripts/loops-registry.cjs`). The id must match the file name. Each verb (`status`, `pause`, `resume`, `run-once`, `kill`) is either `[python3|node|bash, <script under ~/.claude/skills/>, ...literal args]` or `systemd:start-service` / `systemd:stop-service` on the manifest's own service. The manifest must be yours and not group/world-writable. A bad manifest is skipped whole and named in the server log.
 - **What a request can name.** A loop id from a loaded manifest, a verb from a fixed list, a setting key the manifest declares, or a draft id plus its sha256. The argv always comes from the manifest. It runs through `execFile`, never a shell, with only `PATH HOME LANG XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS` in its env, a 30 s timeout and 64 KB of output.
@@ -93,11 +100,11 @@ The **Loops** area (desktop rail under **My loops**, phone tab **Loops**) shows 
 - **Denylist, even inside the roots.** No wildcard may match a name that starts with `.` (`.git/`, `.env`), `node_modules`, a name ending in `.env`, `.pem`, `.key`, `.p12`, `.pfx`, `.crt` or `.kdbx`, an `id_rsa`-style key, or a name containing `token`, `secret`, `credential`, `passw`, `private-key` or `api-key`. Only segments the root spells out (such as `.claude`) may start with a dot. The file's own name is checked both before and after resolving symlinks.
 - **Extension allowlist.** `.html .htm .mp4 .webm .png .jpg .jpeg .gif .webp .svg .pdf .md`. Anything else is refused, and Markdown is shown as escaped text.
 - **Isolation: an opaque origin.** Every file response carries `Content-Security-Policy: sandbox ...` without `allow-same-origin`. A report runs in an opaque origin: it cannot read the dashboard's cookie or DOM, its requests to the dashboard carry `Origin: null` and no `SameSite=Strict` cookie, and its CSP adds `connect-src 'none'` and `form-action 'none'`. Scripts, popups and downloads stay allowed so interactive reports work. The action endpoints accept only the dashboard's exact origin, and the reads (peek) now also refuse any `Origin` header that is not the dashboard's. PDFs are the exception: Chrome cannot show a PDF in a sandboxed document, so they rely on the browser's PDF viewer isolation.
-- **Auth: signed view links.** The sandboxed page's own `<img>` and `<video>` requests cannot carry the `SameSite=Strict` cookie, so files are opened by `/v/<expiry>.<depth>.<hmac>/<path>` links instead. The cookie-gated pages (the dashboard and Files) mint them.
+- **Auth: signed view links.** The sandboxed page's own `<img>` and `<video>` requests cannot carry the `SameSite=Strict` cookie, so files are opened by `/v/<expiry>.<depth>.<hmac>/<path>` links instead. Only the cookie-gated dashboard page and its Files list mint them.
   - The HMAC-SHA256 uses a random secret created at server start, and a link lasts 1 hour.
   - A link covers one file. An HTML report's link covers its artifact folder (`.claude/tmp/<folder>/`), so its relative images and videos load, but not a sibling task's folder.
   - The served file must still pass every check above.
-  - Opening `/files` needs the cookie and refuses a navigation started by another site or by a sandboxed report.
+  - The Files list is `GET /api/files`, behind the same read gate, budget and `no-store` as `/api/chat`. `/files` only redirects to that screen; it still needs the cookie and refuses a navigation started by another site or by a sandboxed report.
 - **Headers.** `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` (a link never leaks through `Referer`), `X-Frame-Options: DENY`. Files also carry `Cross-Origin-Resource-Policy: cross-origin`, because the sandboxed report is another origin from its own assets, and no `Cross-Origin-Opener-Policy`, because browsers refuse a sandboxed page that sends one.
 - **No new surface.** The view links go through the same Host, Tailscale login and Funnel checks as everything else, so a leaked link is useless outside the tailnet and 127.0.0.1. Nothing changes in `tailscale serve`.
 - **Revoking.**
@@ -127,7 +134,7 @@ stays plain text, and the reverse. Ambiguous folder-only ownership is left unatt
 ledger path resolves it.
 
 **Files** has All / Twism / Personal chips; each file carries its profile's badge, and the
-chosen chip is remembered per browser (All by default). `/files?profile=personal` opens on one
+chosen chip is remembered per browser (All by default). `/#files/personal` (or the old `/files?profile=personal`) opens on one
 profile; an unknown profile is refused.
 
 Open **Files** from the existing authenticated phone dashboard, or the task drawer. The
@@ -139,6 +146,7 @@ viewer; no proxy or tailnet policy change is needed.
 ## Still to check on a real phone
 
 - iOS Safari and Android Chrome keep the `SameSite=Strict` cookie after the key redirect and after a home-screen launch.
+- The chat view: the keyboard does not cover the message box, and back returns to the list.
 - The keyboard does not cover the reply box, and the drawer scrolls while the peek panel refreshes.
 - The review panel opens full screen with the Approve bar pinned above the home indicator, and long findings and snippets scroll inside it (not checked in a browser yet: the headless browser does not start in the agent sandbox).
 - The page and peek keep working when the phone switches between Wi-Fi and mobile data (Tailscale reconnects).

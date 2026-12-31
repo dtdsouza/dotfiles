@@ -50,6 +50,7 @@ const toProfile = (name, vars, stateDir) => ({
   stateDir,
   session: vars.AGENTCTL_SESSION || '',
   harness: vars.AGENTCTL_HARNESS || 'claude',
+  ...(vars.AGENTCTL_CLAUDE_CONFIG_DIR ? { claudeDir: vars.AGENTCTL_CLAUDE_CONFIG_DIR } : {}),
   ...(vars.AGENTCTL_FILE_ROOTS ? { fileRoots: vars.AGENTCTL_FILE_ROOTS } : {}),
 });
 

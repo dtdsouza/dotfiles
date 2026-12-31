@@ -33,12 +33,36 @@ const loopsCss = `
 .lrow{display:flex;align-items:center;gap:12px;border:1.5px solid var(--line);border-radius:20px;padding:14px 16px;margin-bottom:12px;text-decoration:none;color:var(--text)}
 .lrow .lname{color:var(--fg);font-weight:600;font-size:14px}.lrow .lsum{font-size:12px;color:var(--muted)}.lrow .grow{flex:1;min-width:0}
 .ctl div{font-size:12px;padding:4px 0;color:var(--text)}.ctl time{color:var(--muted);font:11px var(--mono);margin-right:8px}
+dialog.turnoff{margin:auto;width:min(420px,calc(100vw - 32px));border:1px solid var(--line);border-radius:22px;padding:22px;background:var(--surface);color:var(--text);font:14px/1.5 var(--body)}dialog.turnoff::backdrop{background:var(--scrim)}
+.turnoff h3{font:600 18px/1.25 var(--display);color:var(--fg);margin-bottom:10px}.turnoff ul{padding-left:20px;margin:6px 0 16px;color:var(--fg);overflow-wrap:anywhere}.turnoff small{color:var(--muted)}
+.tochoice{display:block;width:100%;text-align:left;border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:8px;background:none;color:var(--text);font:13px var(--body);cursor:pointer}.tochoice b{display:block;font-size:14px;color:var(--fg)}.tochoice:hover:not(:disabled){border-color:var(--blue-glow)}.tochoice.stop b{color:var(--red)}.tochoice.stop:hover:not(:disabled){border-color:var(--red)}.tochoice:disabled{opacity:.5;cursor:default}
+.tocancel{display:block;margin:6px auto 0;min-height:40px;padding:0 20px;border:0;background:none;color:var(--muted);font:500 13px var(--body);cursor:pointer}
 @media (max-width:1100px){.lvgrid{grid-template-columns:minmax(0,1fr)}}
 .back{display:none;font-size:13px;color:var(--green-ink);text-decoration:none;margin-bottom:8px}
 @media (max-width:640px){.back{display:inline-block}.runs div:nth-child(n+9){display:none}.loopview{padding:16px}.cap{grid-template-columns:110px 1fr 70px}.st input,.st select{width:110px;font-size:16px}}
 `;
 
+// Inlined into the page. A stopped timer needs its own action, which the server allows only on the PC.
+function switchVerb(loop, remote) {
+  const verb = loop.dot === 'off' ? 'enable-timer' : { running: 'pause', paused: 'resume', killed: 'resume' }[loop.state] || '';
+  return loop.verbs.includes(verb) && (!remote || loop.phone.includes(verb)) ? verb : '';
+}
+
+// since is shown only when the loop reports it.
+function turnOffHtml(loop, work, remote) {
+  const safe = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const canStop = loop.verbs.includes('kill') && (!remote || loop.phone.includes('kill'));
+  const why = canStop ? 'Their unfinished work is lost.' : loop.verbs.includes('kill') ? 'Only possible on the PC.' : 'This loop cannot stop its agents yet.';
+  return '<h3>Turn off ' + safe(loop.name) + '?</h3>'
+    + '<p>' + (work.length === 1 ? '1 agent is' : work.length + ' agents are') + ' working right now:</p><ul>' + work.map((w) => '<li>' + safe(w.label) + (w.since ? ' <small>since ' + safe(w.since) + '</small>' : '') + '</li>').join('') + '</ul>'
+    + '<button class="tochoice" type="button" data-turn-off="pause"><b>Turn off, let them finish</b><span>No new work starts.</span></button>'
+    + '<button class="tochoice stop" type="button" data-turn-off="kill"' + (canStop ? '' : ' disabled') + '><b>Turn off and stop them now</b><span>' + why + '</span></button>'
+    + '<button class="tocancel" type="button" data-turn-off="">Cancel</button>';
+}
+
 const loopsScript = `
+${switchVerb.toString()}
+${turnOffHtml.toString()}
 const DOT_LABEL = { running: 'running', paused: 'paused', off: 'timer off', error: 'error', needs: 'needs you', unknown: '\\u2026' };
 const VERB_LABEL = { pause: 'Pause', resume: 'Resume', 'run-once': 'Run now', kill: 'Kill', 'disable-timer': 'Disable timer', 'enable-timer': 'Enable timer' };
 const CONFIRM = { pause: 'Confirm pause', resume: 'Confirm resume', 'run-once': 'Confirm run now', kill: 'Confirm kill', 'disable-timer': 'Confirm disable', 'enable-timer': 'Confirm enable' };
@@ -66,6 +90,14 @@ function paintRail() {
     document.querySelectorAll('[data-loop-link="' + l.id + '"] .ldot').forEach((d) => { d.dataset.dot = l.dot; d.title = DOT_LABEL[l.dot] || l.dot; });
     document.querySelectorAll('[data-loop-sub="' + l.id + '"]').forEach((s) => { s.textContent = subLine(l); });
   });
+  document.querySelectorAll('[data-loop-switch]').forEach((b) => {
+    const l = loopList.find((x) => x.id === b.dataset.loopSwitch);
+    if (!l || b.dataset.sending) return;
+    const verb = switchVerb(l, REMOTE);
+    b.setAttribute('aria-checked', String(l.state === 'running' && l.dot !== 'off'));
+    b.disabled = !verb;
+    b.title = verb ? (verb === 'pause' ? 'Turn off' : 'Turn on') : 'Cannot be changed here (' + (DOT_LABEL[l.dot] || l.dot) + ')';
+  });
   const week = loopList.reduce((sum, l) => sum + ((l.cost && l.cost.week_usd) || 0), 0);
   document.querySelectorAll('[data-loops-total]').forEach((f) => { f.textContent = 'all loops ' + money(week) + ' this week'; });
   const dot = document.querySelector('.tabbar .tdot');
@@ -80,11 +112,13 @@ const modeHtml = (mode) => (mode ? '<span class="mode m-' + esc(mode) + '">' + (
 function verbButton(loopId, verb) {
   return '<button class="mini' + (verb === 'kill' ? ' kill' : '') + ((verb === 'disable-timer' || verb === 'enable-timer') ? ' desktop-only' : '') + '" type="button" data-loop-verb="' + esc(verb) + '" data-loop="' + esc(loopId) + '">' + esc(VERB_LABEL[verb]) + '</button>';
 }
+const switchHtml = (l) => '<button class="lswitch" type="button" role="switch" aria-checked="false" aria-label="' + esc(l.name) + '" data-loop-switch="' + esc(l.id) + '" disabled></button>';
 function renderLoopList() {
   const el = view();
-  el.innerHTML = '<div class="lvhead"><h2>My loops</h2></div><div class="lvdesc">Background loops on systemd timers. Pause only lowers risk; resume and run now check the weekly budget.</div>'
+  el.innerHTML = '<div class="lvhead"><h2>My loops</h2></div><div class="lvdesc">Background loops on systemd timers. Turning one on checks its weekly budget.</div>'
     + (loopList.length ? loopList.map((l) => '<a class="lrow" href="#loop/' + esc(l.id) + '"><i class="ldot" style="position:static" data-dot="' + esc(l.dot) + '"></i><span class="grow"><div class="lname">' + esc(l.name) + '</div><div class="lsum">' + esc(DOT_LABEL[l.dot] || l.dot) + (subLine(l) ? ' \\u00b7 ' + esc(subLine(l)) : '') + '</div></span>'
-      + (l.verbs.includes('pause') && l.state === 'running' && (!REMOTE || l.phone.includes('pause')) ? verbButton(l.id, 'pause') : '') + '</a>').join('') : '<div class="hint">Loading\\u2026</div>');
+      + switchHtml(l) + '</a>').join('') : '<div class="hint">Loading\\u2026</div>');
+  paintRail();
 }
 function capHtml(name, used, limit, money_) {
   const ratio = limit ? used / limit : 0;
@@ -113,7 +147,7 @@ function loopPageHtml(d) {
   const st = d.adapter.ok ? d.adapter.status : null;
   const badge = L.settings && L.settings.keys.find((k) => k.badge);
   const allowed = L.verbs.filter((v) => !REMOTE || L.phone.includes(v));
-  const verbs = allowed.filter((v) => !(v === 'pause' && st && st.state !== 'running') && !(v === 'resume' && st && st.state === 'running')).filter((v) => !(v === 'disable-timer' && d.units.timer && d.units.timer.active !== 'active') && !(v === 'enable-timer' && (!d.units.timer || d.units.timer.active === 'active')));
+  const verbs = allowed.filter((v) => v !== 'pause' && v !== 'resume').filter((v) => !(v === 'disable-timer' && d.units.timer && d.units.timer.active !== 'active') && !(v === 'enable-timer' && (!d.units.timer || d.units.timer.active === 'active')));
   const t = d.units.timer || {};
   const s = d.units.service || {};
   const schedule = '<div class="kv"><span>Schedule</span><span>' + esc(L.schedule || '-') + '</span><span>Timer</span><span>' + esc((t.active || 'unknown') + (t.enabled ? ' \\u00b7 ' + t.enabled : '')) + '</span><span>Last tick</span><span>' + esc(t.last ? hhmm(t.last) : '-') + (s.result ? ' \\u00b7 ' + esc(s.result) + (s.exitStatus && s.exitStatus !== '0' ? ' (exit ' + esc(s.exitStatus) + ')' : '') : '') + '</span><span>Next tick</span><span>' + esc(t.next ? hhmm(t.next) : '-') + '</span><span>In flight</span><span>' + (st && st.in_flight.length ? st.in_flight.map((f) => esc(f.label) + ' since ' + esc(hhmm(f.since))).join('<br>') : 'none') + '</span></div>';
@@ -122,7 +156,7 @@ function loopPageHtml(d) {
   const errors = st && st.errors.length ? '<div class="runs">' + st.errors.map((r) => '<div class="error"><time>' + esc(hhmm(r.at)) + '</time><span>' + esc(r.text) + '</span></div>').join('') + '</div>' : '<div class="hint">No errors in the last 24 h.</div>';
   const settings = L.settings ? '<div class="lvbox wide"><h5>Settings</h5>' + L.settings.keys.filter((k) => !k.badge).map((k) => settingInput(L.id, k, st ? st.settings[k.key] : null)).join('') + '<div class="hint">Saved to ' + esc(L.settings.file) + '. ' + esc(L.settings.note || '') + ' The previous file is kept in its .history folder and every change is in the audit log.</div></div>' : '';
   const waiting = L.drafts ? (d.drafts ? '<div class="hint">' + d.drafts + ' draft' + (d.drafts === 1 ? '' : 's') + ' wait in Needs you on the Agents page.</div>' : '<div class="hint">No drafts waiting.</div>') : (st && st.pending ? '<div class="hint">' + st.pending + ' waiting: they show as cards in Needs you.</div>' : '<div class="hint">Nothing waiting. Decisions show as cards in Needs you.</div>');
-  return '<a class="back" href="#loops">\u2039 Loops</a><div class="lvhead"><h2>' + esc(L.name) + '</h2>' + dotHtml(d.dot) + (L.risk ? '<span class="tag">' + esc(L.risk) + '</span>' : '') + '<span class="tag">systemd timer</span>' + modeHtml(st && badge ? st.settings[badge.key] : '') + '</div>'
+  return '<a class="back" href="#loops">\u2039 Loops</a><div class="lvhead"><h2>' + esc(L.name) + '</h2>' + switchHtml(L) + dotHtml(d.dot) + (L.risk ? '<span class="tag">' + esc(L.risk) + '</span>' : '') + '<span class="tag">systemd timer</span>' + modeHtml(st && badge ? st.settings[badge.key] : '') + '</div>'
     + '<div class="lvdesc">' + esc(L.description) + (st ? ' \\u00b7 ' + esc(st.summary) : '') + '</div>'
     + (d.adapter.ok ? '' : '<div class="askbox blocked">status failed: ' + esc(d.adapter.error) + '</div>')
     + (st && st.notes.length ? st.notes.map((n) => '<div class="askbox flag">' + esc(n) + '</div>').join('') : '')
@@ -140,7 +174,7 @@ async function renderLoopPage(id, quiet) {
   if (!quiet) el.innerHTML = '<div class="lvhead"><h2>Loading\\u2026</h2></div>';
   try {
     const d = await readJson('/api/loops/status?loop=' + encodeURIComponent(id));
-    if (loopShown === id && !(quiet && pageBusy())) el.innerHTML = loopPageHtml(d);
+    if (loopShown === id && !(quiet && pageBusy())) { el.innerHTML = loopPageHtml(d); paintRail(); }
   } catch (err) {
     if (loopShown === id && !quiet) el.innerHTML = '<div class="askbox blocked">' + esc(err.message) + '</div>';
   }
@@ -157,11 +191,54 @@ const settingValue = (button) => {
   if (button.dataset.type === 'enum') return input.value;
   return input.value === '' ? null : Number(input.value);
 };
+// Resolves to the action the user picked, or '' for cancel.
+function askTurnOff(loop, work) {
+  return new Promise((resolve) => {
+    const box = document.createElement('dialog');
+    box.className = 'turnoff';
+    box.innerHTML = turnOffHtml(loop, work.map((w) => ({ label: w.label, since: w.since ? hhmm(w.since) : '' })), REMOTE);
+    let choice = '';
+    box.addEventListener('click', (e) => {
+      const pick = e.target.closest('[data-turn-off]');
+      if (pick) choice = pick.dataset.turnOff;
+      if (pick || e.target === box) box.close();
+    });
+    box.addEventListener('close', () => { box.remove(); resolve(choice); });
+    document.body.append(box);
+    box.showModal();
+  });
+}
+// The list can be a minute old, so what is running is read again before turning off.
+async function turnOffChoice(loop) {
+  const fresh = await readJson('/api/loops/status?loop=' + encodeURIComponent(loop.id));
+  const work = fresh.adapter.ok ? fresh.adapter.status.in_flight : [];
+  return work.length ? askTurnOff(loop, work) : 'pause';
+}
+async function flipLoop(button) {
+  const loop = loopList.find((l) => l.id === button.dataset.loopSwitch);
+  let verb = loop && switchVerb(loop, REMOTE);
+  if (!verb || button.dataset.sending) return;
+  button.dataset.sending = '1';
+  try {
+    if (verb === 'pause') verb = await turnOffChoice(loop);
+    if (verb) {
+      button.setAttribute('aria-checked', String(!['pause', 'kill'].includes(verb)));
+      await act('/api/loops/action', { loop: loop.id, verb });
+      toast(loop.name + ({ pause: ' is off.', kill: ' is off and its agents are stopped.' }[verb] || ' is on.'), true);
+    }
+  } catch (err) { toast(err.message, false); }
+  delete button.dataset.sending;
+  await refreshLoops();
+  paintRail();
+  if (loopShown) renderLoopPage(loopShown, false);
+}
 async function loopPost(button, path, body, label) {
   button.disabled = true;
   try { toast(await act(path, body), true); await refreshLoops(); if (loopShown) renderLoopPage(loopShown, false); } catch (err) { toast(err.message, false); } finally { button.disabled = false; if (label) button.textContent = label; }
 }
 document.addEventListener('click', (e) => {
+  const flip = e.target.closest('[data-loop-switch]');
+  if (flip) { e.preventDefault(); e.stopPropagation(); flipLoop(flip); return; }
   const verb = e.target.closest('[data-loop-verb]');
   if (verb) { e.preventDefault(); e.stopPropagation(); const label = VERB_LABEL[verb.dataset.loopVerb]; if (armed(verb, CONFIRM[verb.dataset.loopVerb])) loopPost(verb, '/api/loops/action', { loop: verb.dataset.loop, verb: verb.dataset.loopVerb }, label); return; }
   const save = e.target.closest('[data-save-setting]');
@@ -233,4 +310,4 @@ document.addEventListener('click', (e) => {
 }, true);
 `;
 
-module.exports = { loopsCss, loopsScript };
+module.exports = { switchVerb, turnOffHtml, loopsCss, loopsScript };

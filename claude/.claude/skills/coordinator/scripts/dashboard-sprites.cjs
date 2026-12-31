@@ -1,12 +1,14 @@
 // Pixel-art agents for the dashboard cards: string grids composed into frames, drawn as one SVG strip
 // and stepped with CSS. A hash of the task id picks each agent's shirt, hair and skin.
+const { themed } = require('./dashboard-theme.cjs');
+
 const GRID_WIDTH = 32;
 const GRID_HEIGHT = 24;
 const SCALE = 2;
 
 const PALETTE = {
   k: 'ink', s: 'skin', b: 'blush', h: 'hair', t: 'shirt', j: 'pants', w: 'white', q: 'paper', m: 'case', M: 'case2', g: 'screen', O: 'off',
-  1: 'code1', 2: 'code2', 3: 'code3', 4: 'code4', c: 'cursor', d: 'desk', D: 'desk2', f: 'coffee', v: 'steam', r: 'red', y: 'amber', z: 'zzz', C: 'chair',
+  1: 'code1', 2: 'code2', 3: 'code3', 4: 'code4', c: 'cursor', d: 'desk', D: 'desk2', f: 'coffee', v: 'steam', r: 'red', y: 'amber', z: 'zzz', C: 'chair', n: 'suit', N: 'lapel', T: 'tie',
 };
 // Seeded colours leave out red, amber and lime so no agent reads as a blocked, flagged or working badge.
 const SHIRTS = ['#4a74ff', '#a98bff', '#ff8fc8', '#4fc3e8', '#c062d6', '#e8eaf2', '#c9a27a', '#8b93a8'];
@@ -115,12 +117,24 @@ const doneClosed = () =>
       [Z_PATH[f], Z_PATH[(f + 2) % 4]].filter(Boolean).map(([x, y, rows]) => layer(x, y, rows)),
     ));
 
+const SUIT = [
+  '....kwwwwk....', '.kkknwTTwnkkk.', 'knnnNwTTwNnnnk', 'knnnnNTTNnnnnk', 'knnknNTTNnknnk', 'knnknnTTnnknnk', 'knnknnnnnnknnk',
+  'knnknnwnnnknnk', 'kssknnnnnnkssk', '.kkknnnnnnkkk.', '...knnkknnk...', '...knnkknnk...', '...knnkknnk...', '..kkkk..kkkk..',
+];
+const BRIEFCASE = layer(1, 17, ['..kkk..', 'kkkkkkk', 'kdddddk', 'kddyddk', 'kdddddk', 'kkkkkkk']);
+const BUBBLE = layer(22, 1, ['.kkkkkkk.', 'kqqqqqqqk', 'kqqqqqqqk', 'kqqqqqqqk', '.kqkkkkk.', '.kk......']);
+const BLINK = dots('s', [[14, 5], [17, 5]]);
+const coordinator = () =>
+  [[0, 0], [1, 0], [2, 0], [3, 0], [3, 1], [3, 0]].map(([spoken, blink]) =>
+    frame(layer(9, 9, SUIT), layer(11, 1, HEAD_FRONT), blink && BLINK, BRIEFCASE, spoken && [BUBBLE, dots('k', [[24, 3], [26, 3], [28, 3]].slice(0, spoken))]));
+
 const SPRITES = {
   working: { name: 'Typing at the screen', build: working, frameMs: 320 },
   review: { name: 'Waiting with an hourglass', build: review, frameMs: 380 },
   blocked: { name: 'A bug on the screen', build: blocked, frameMs: 340 },
   'done-open': { name: 'Leaning back', build: doneOpen, frameMs: 520 },
   'done-closed': { name: 'Asleep at the desk', build: doneClosed, frameMs: 650 },
+  coordinator: { name: 'Coordinator in a suit', build: coordinator, frameMs: 520 },
 };
 
 const framesCache = new Map();
@@ -160,6 +174,8 @@ const mixBits = (h) => {
   const b = Math.imul(a ^ (a >>> 15), 0x846ca68b) >>> 0;
   return (b ^ (b >>> 16)) >>> 0;
 };
+const TIES = ['#4a74ff', '#b14fe0', '#17a398', '#e0559b'];
+const tieFor = (id) => TIES[mixBits(fnv1a(id)) % TIES.length];
 const looksFor = (id) => {
   const h = mixBits(fnv1a(id));
   return { shirt: SHIRTS[h % SHIRTS.length], hair: HAIRS[(h >>> 5) % HAIRS.length], skin: SKINS[(h >>> 10) % SKINS.length], phase: (h >>> 14) % 6 };
@@ -175,22 +191,21 @@ const spriteHtml = (kind, id) => {
   const style = [
     `width:${GRID_WIDTH * SCALE}px;height:${GRID_HEIGHT * SCALE}px`,
     `--n:${n};--dur:${n * sprite.frameMs}ms;--delay:-${(look.phase % n) * sprite.frameMs}ms`,
-    `--px-shirt:${look.shirt};--px-hair:${look.hair};--px-skin:${look.skin}`,
+    `--px-shirt:${look.shirt};--px-hair:${look.hair};--px-skin:${look.skin}${kind === 'coordinator' ? `;--px-tie:${tieFor(id)}` : ''}`,
   ].join(';');
   const svg = `<svg viewBox="${stripViewBox(kind)}" width="${GRID_WIDTH * n * SCALE}" height="${GRID_HEIGHT * SCALE}" shape-rendering="crispEdges" aria-hidden="true"><use href="#spr-${kind}"/></svg>`;
   return `<span class="avatar"><span class="spr" style="${style}" role="img" aria-label="${sprite.name}">${svg}</span></span>`;
 };
 
-const DARK_VARS = '--px-ink:#232c48;--px-pants:#4b5682;--px-paper:#e9edf7;--px-case:#7d869e;--px-case2:#596179;--px-off:#151b2c;--px-desk:#9a6a45;--px-desk2:#6e4a30;--px-steam:rgba(255,255,255,.42);--px-zzz:#9fb4ff;--px-chair:#525b80';
-const LIGHT_VARS = '--px-ink:#1b2235;--px-pants:#3d4770;--px-paper:#fff;--px-case:#d5dae5;--px-case2:#a9b0c3;--px-off:#1d2333;--px-desk:#b98458;--px-desk2:#8a5d3b;--px-steam:rgba(11,16,32,.3);--px-zzz:#2f5bff;--px-chair:#5d6688';
+const DARK_VARS = '--px-ink:#232c48;--px-pants:#4b5682;--px-paper:#e9edf7;--px-case:#7d869e;--px-case2:#596179;--px-off:#151b2c;--px-desk:#9a6a45;--px-desk2:#6e4a30;--px-steam:rgba(255,255,255,.42);--px-zzz:#9fb4ff;--px-chair:#525b80;--px-suit:#3d4a75;--px-lapel:#5a6899';
+const LIGHT_VARS = '--px-ink:#1b2235;--px-pants:#3d4770;--px-paper:#fff;--px-case:#d5dae5;--px-case2:#a9b0c3;--px-off:#1d2333;--px-desk:#b98458;--px-desk2:#8a5d3b;--px-steam:rgba(11,16,32,.3);--px-zzz:#2f5bff;--px-chair:#5d6688;--px-suit:#2a3354;--px-lapel:#46527d';
 const FIXED_FILLS = {
   ink: 'var(--px-ink)', skin: 'var(--px-skin)', blush: 'color-mix(in srgb,var(--px-skin) 62%,#e0605a)', hair: 'var(--px-hair)', shirt: 'var(--px-shirt)', pants: 'var(--px-pants)',
   white: '#fff', paper: 'var(--px-paper)', case: 'var(--px-case)', case2: 'var(--px-case2)', screen: '#0b1612', off: 'var(--px-off)', code1: '#baf764', code2: '#7fa4ff',
   code3: '#ff9bd6', code4: '#3f5249', cursor: '#fff', desk: 'var(--px-desk)', desk2: 'var(--px-desk2)', coffee: '#6b3b22', steam: 'var(--px-steam)', red: 'var(--red)',
-  amber: '#ffc65c', zzz: 'var(--px-zzz)', chair: 'var(--px-chair)',
+  amber: '#ffc65c', zzz: 'var(--px-zzz)', chair: 'var(--px-chair)', suit: 'var(--px-suit)', lapel: 'var(--px-lapel)', tie: 'var(--px-tie)',
 };
-const spriteCss = `:root{${DARK_VARS}}
-@media (prefers-color-scheme:light){:root{${LIGHT_VARS}}}
+const spriteCss = `${themed({ light: LIGHT_VARS, dark: DARK_VARS })}
 .card .avatar{float:right;margin:-6px -6px 4px 10px;line-height:0}
 .spr{display:inline-block;overflow:hidden;vertical-align:top}
 .spr svg{display:block;animation:spr-play var(--dur) steps(var(--n)) infinite;animation-delay:var(--delay,0s)}

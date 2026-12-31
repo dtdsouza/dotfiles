@@ -83,11 +83,23 @@ Usage:
       --branch <name>        worktree branch (default: wip/<id>); an existing local branch is checked out as-is
       --ticket <KEY>|none    Jira ticket for the dashboard tag (repeatable); none turns off the guess
                              from the id prefix or branch
+      --group <group>        initiative the task belongs to (see `group ls`); default: matched automatically
+      --epic <KEY>           the ticket's Jira epic
+      --subgroup <id>        the piece of the initiative: a Jira key or a named one; default: the ticket
       --cwd <dir>            run in this directory instead of creating a worktree
       --permission-mode <m>  passed through to claude
       --session <name>       tmux session (default: the caller's session)
   agentctl.sh rename <id|@window|%pane> <new-name>
-  agentctl.sh ls [--all]                    active tasks; --all includes archived ones
+  agentctl.sh ls [--all] [--group <group>]  active tasks; --all includes archived ones
+  agentctl.sh group ls                      initiatives and how many active tasks each has
+  agentctl.sh group new <group> --label "<text>" [--epic KEY] [--prefix <p>] [--repo <path>] [--color <hue>]
+                                            create or replace one; tasks match by epic, repo, then id prefix
+  agentctl.sh group sub <TICKET|id> --label "<text>"
+                                            name a subgroup; tickets need no other setup
+  agentctl.sh group set <id> <group>|auto [--sub <TICKET|id>]
+                                            pin a task to a group, or go back to the automatic match
+  agentctl.sh group epic <TICKET> <EPIC>|none
+                                            remember a ticket's Jira epic, so its tasks group by themselves
   agentctl.sh note <id> "<text>"            append a dated line to the task's ledger
   agentctl.sh note --standing "<text>"      append an instruction that spans tasks
   agentctl.sh done <id> ["<summary>"]       archive the task (drops out of brief and ls)
@@ -340,7 +352,7 @@ default_base() {
 
 cmd_spawn() {
   local name="" brief="" coordinator="" id="" model="" effort="" repo="$DEFAULT_REPO" harness="$HARNESS"
-  local base="" branch="" cwd="" permission_mode="" session="" tickets="null" ticket
+  local base="" branch="" cwd="" permission_mode="" session="" tickets="null" ticket group="" epic="" subgroup=""
   while (($#)); do
     case "$1" in
       --name) name="$2"; shift 2 ;;
@@ -362,6 +374,12 @@ cmd_spawn() {
           tickets="$(jq -c --arg t "$ticket" 'if index([$t]) then . else . + [$t] end' <<<"$tickets")"
         fi
         shift 2 ;;
+      --group) group="${2:-}"; [[ -n $group ]] || die "--group takes a group id"; shift 2 ;;
+      --subgroup) subgroup="${2:-}"; [[ -n $subgroup ]] || die "--subgroup takes a Jira key or a subgroup id"; shift 2 ;;
+      --epic)
+        epic="${2:-}"; epic="${epic^^}"
+        [[ $epic =~ ^[A-Z][A-Z0-9]{1,9}-[0-9]{1,6}$ ]] || die "--epic takes a Jira key like TWISM-1440"
+        shift 2 ;;
       --cwd) cwd="$2"; shift 2 ;;
       --permission-mode) permission_mode="$2"; shift 2 ;;
       --session) session="$2"; shift 2 ;;
@@ -371,6 +389,8 @@ cmd_spawn() {
   done
   [[ -n $name ]] || die "--name is required"
   [[ -f $brief ]] || die "--brief must point to an existing file"
+  if [[ -n $group ]]; then groups_cli check "$group" || exit 1; fi
+  if [[ -n $subgroup ]]; then subgroup="$(groups_cli check-sub "$subgroup")" || exit 1; fi
   if [[ -z $coordinator && $PROFILE != "$PRIMARY_PROFILE" ]]; then coordinator=coordinator; fi
   [[ -n $coordinator ]] || die "--coordinator is required (your own ListAgents name)"
   harness_allowed "$harness" || die "harness $harness is not allowed for profile $PROFILE (allowed: $ALLOWED_HARNESSES)"
@@ -412,10 +432,14 @@ cmd_spawn() {
     --arg branch "$branch" --arg permissionMode "$permission_mode" --arg session "$session" \
     --arg coordinator "$coordinator" --arg createdAt "$(date -Iseconds)" \
     --arg profile "$PROFILE" --arg harness "$harness" --argjson tickets "$tickets" \
+    --arg group "$group" --arg epic "$epic" --arg subgroup "$subgroup" \
     '{id:$id, name:$name, model:$model, effort:$effort, repo:$repo, mode:$mode, workdir:$workdir,
       base:$base, branch:$branch, permissionMode:$permissionMode, session:$session,
       coordinator:$coordinator, createdAt:$createdAt, profile:$profile, harness:$harness}
-      + (if $tickets == null then {} else {tickets:$tickets} end)' >"$task_dir/meta.json"
+      + (if $tickets == null then {} else {tickets:$tickets} end)
+      + (if $group == "" then {} else {group:$group} end)
+      + (if $subgroup == "" then {} else {subgroup:$subgroup} end)
+      + (if $epic == "" then {} else {epic:$epic} end)' >"$task_dir/meta.json"
 
   local start_dir="$repo" created window_id pane_id
   if [[ $mode == cwd ]]; then start_dir="$workdir"; fi
@@ -588,8 +612,15 @@ pending_review_lines() {
 }
 
 cmd_ls() {
-  local include_archived=false
-  if [[ ${1:-} == --all ]]; then include_archived=true; fi
+  local include_archived=false group="" members=""
+  while (($#)); do
+    case "$1" in
+      --all) include_archived=true; shift ;;
+      --group) group="${2:-}"; [[ -n $group ]] || die "--group takes a group id"; shift 2 ;;
+      *) die "unknown ls option: $1" ;;
+    esac
+  done
+  if [[ -n $group ]]; then members="$(groups_cli members "$group")"; fi
   local format='%-30s %-6s %-13s %-34s %-7s %s\n' task_dir state
   local id name model effort mode branch workdir created window_id pane_id
   load_tabs
@@ -597,6 +628,7 @@ cmd_ls() {
   while IFS= read -r task_dir; do
     IFS=$'\x1f' read -r id name model effort mode branch workdir created window_id pane_id \
       < <(read_task_fields "$task_dir")
+    if [[ -n $group ]] && ! grep -qxF -- "$id" <<<"$members"; then continue; fi
     state="$(task_state "$task_dir" "$id")"
     if is_archived "$task_dir"; then state="archived"; fi
     printf "$format" "$id" "${TAB_WINDOW[$id]:--}" "$state" "${TAB_NAME[$id]:-$name}" "$model" "${workdir/#$HOME/~}"
@@ -604,6 +636,25 @@ cmd_ls() {
   local reviews
   reviews="$(pending_review_lines)"
   if [[ -n $reviews ]]; then printf '\nReviews waiting on you (mr-review-autoloop):\n%s\n' "$reviews"; fi
+}
+
+groups_cli() {
+  local command="$1"
+  shift
+  node "$SCRIPTS_DIR/groups.cjs" "$command" "$STATE_DIR" "$PROFILE" "${AGENTCTL_LABEL:-}" "$@"
+}
+
+cmd_group() {
+  local command="${1:-ls}"
+  (($#)) && shift
+  case "$command" in
+    ls) groups_cli ls ;;
+    new|sub|set|epic)
+      refuse_other_profile group
+      groups_cli "$command" "$@"
+      refresh_dashboard ;;
+    *) die "unknown group command: $command (ls, new, sub, set, epic)" ;;
+  esac
 }
 
 cmd_note() {
@@ -1128,6 +1179,7 @@ main() {
     rename) cmd_rename "$@" ;;
     ls) cmd_ls "$@" ;;
     note) cmd_note "$@" ;;
+    group) cmd_group "$@" ;;
     done) cmd_done "$@" ;;
     report) cmd_report "$@" ;;
     send) cmd_send "$@" ;;

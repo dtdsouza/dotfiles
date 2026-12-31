@@ -42,7 +42,7 @@ const createSigner = ({ secret = crypto.randomBytes(32), now = Date.now, ttlSeco
       if (Number(depth) < 1 || Number(depth) > segments.length) return { refusal: [403, 'This link is not valid.'] };
       const scope = `/${segments.slice(0, Number(depth)).join('/')}`;
       if (!crypto.timingSafeEqual(Buffer.from(mac(exp, scope)), Buffer.from(given))) return { refusal: [403, 'This link is not valid.'] };
-      if (Number(exp) * 1000 <= now()) return { refusal: [410, 'This link expired. Reload the dashboard or the Files page and open it again.'] };
+      if (Number(exp) * 1000 <= now()) return { refusal: [410, 'This link expired. Go back to the dashboard and open it again from there.'] };
       return { file: `/${segments.join('/')}`, scope };
     },
   };

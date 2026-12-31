@@ -186,6 +186,36 @@ describe('spawn --ticket', () => {
   });
 });
 
+describe('spawn --group and --epic', () => {
+  const spawnTwism = (id, extra) => agentctl(['spawn', '--name', id, '--brief', env.brief, '--coordinator', 'c', '--cwd', env.twismRoot, '--session', 'twism', ...extra]);
+  const metaFile = (id) => path.join(env.twismState, 'tasks', id, 'meta.json');
+
+  test('records a known group and the upper-cased epic', () => {
+    assert.equal(agentctl(['group', 'new', 'shop', '--label', 'Shop']).status, 0);
+    const r = spawnTwism('group-probe', ['--group', 'shop', '--epic', 'twism-100']);
+    assert.equal(r.status, 0, r.stderr);
+    const meta = JSON.parse(fs.readFileSync(metaFile('group-probe'), 'utf8'));
+    assert.deepEqual([meta.group, meta.epic], ['shop', 'TWISM-100']);
+  });
+
+  test('records a subgroup: any Jira key, or a named one', () => {
+    assert.equal(spawnTwism('sub-probe', ['--group', 'shop', '--subgroup', 'twism-7']).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(metaFile('sub-probe'), 'utf8')).subgroup, 'TWISM-7');
+    const r = spawnTwism('bad-sub', ['--subgroup', 'nope']);
+    assert.notEqual(r.status, 0);
+    assert.ok(!fs.existsSync(metaFile('bad-sub')));
+  });
+
+  test('an unknown group or a malformed epic is refused before anything is created', () => {
+    for (const extra of [['--group', 'nope'], ['--epic', 'TWISM-1;rm']]) {
+      const r = spawnTwism('bad-group', extra);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /group|--epic/);
+      assert.ok(!fs.existsSync(metaFile('bad-group')));
+    }
+  });
+});
+
 describe('personal spawn', () => {
   test('starts a Codex worker in the personal session with Twism secrets scrubbed', async () => {
     const r = agentctl(['--profile', 'personal', 'spawn', '--name', 'sandbox-probe', '--effort', 'max', '--brief', env.brief, '--coordinator', 'c', '--cwd', path.join(env.personalWork, 'sandbox')]);

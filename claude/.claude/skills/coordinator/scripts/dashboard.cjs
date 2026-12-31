@@ -6,21 +6,27 @@ const { faviconLink } = require('./favicon.cjs');
 const { tmux } = require('./tmux.cjs');
 const { ADOPT_HINT, listPanes, matchTaskTabs, sessionProfilesOf } = require('./task-tabs.cjs');
 const ui = require('./dashboard-actions-ui.cjs');
-const { filesCss } = require('./dashboard-files-ui.cjs');
-const { spriteKind, spriteHtml, spriteDefsHtml, spriteCss } = require('./dashboard-sprites.cjs');
+const { filesCss, filesScript, filesViewHtml } = require('./dashboard-files-ui.cjs');
+const { SPRITES, spriteKind, spriteHtml, spriteDefsHtml, spriteCss } = require('./dashboard-sprites.cjs');
 const { PRIMARY_PROFILE, loadProfiles, taskKey } = require('./profiles.cjs');
+const { groupTasks, subgroupsOf, readGroups, resolveGroup } = require('./groups.cjs');
 const { readReviews, reviewCardHtml, reviewsCss } = require('./dashboard-reviews.cjs');
 const { reviewDrawerCss, reviewDrawerScript } = require('./dashboard-review-ui.cjs');
-const { JIRA_BOARD_URL, JIRA_BROWSE, jiraCss, ticketsOf, ticketTagsHtml } = require('./dashboard-jira.cjs');
-const { railHtml, tabBarHtml, shellCss, shellScript } = require('./dashboard-shell-ui.cjs');
+const { JIRA_BROWSE, jiraCss, ticketsOf, ticketTagsHtml } = require('./dashboard-jira.cjs');
+const { sidebarHtml, sidebarListHtml, sidebarCss } = require('./dashboard-sidebar-ui.cjs');
+const { chatCss, chatScript } = require('./dashboard-chat-ui.cjs');
+const { sideNavHtml, sideLoopsHtml, tabBarHtml, shellCss, shellScript } = require('./dashboard-shell-ui.cjs');
 const { loopsCss, loopsScript } = require('./dashboard-loops-ui.cjs');
 const { draftCardHtml, draftsCss } = require('./loops-drafts.cjs');
+
+const { themed, themeHeadScript, themeButtonHtml, themeButtonCss, themeScript } = require('./dashboard-theme.cjs');
 
 const PAGE_RELOAD_SECONDS = 300;
 const STALE_ON_FOCUS_SECONDS = 60;
 const DEFAULT_PORT = 47317;
 // tmux replaces control characters such as \x1f with '_' in -F output, hence the printable '|' separator (name last).
 const ARCHIVE_WINDOW_DAYS = 30;
+const RECENT_SECONDS = 86400;
 const SNAPSHOT_LINES = 30;
 const SNAPSHOT_LINE_WIDTH = 160;
 // Reloads restart CSS animations, so a head script derives the shimmer's phase from the clock to keep it continuous.
@@ -57,9 +63,9 @@ const readTasks = (tasksDir) => {
 const plainMarkdown = (text) => text.replace(/\*\*|__|`/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ').trim();
 
 const parseGoal = (brief) => {
-  const section = brief.match(/^## Goal[^\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m);
+  const section = brief.match(/^##? Goal\b[^\n]*\n([\s\S]*?)(?=^##? |(?![\s\S]))/m);
   const paragraph = section ? section[1].trim().split(/\n\s*\n/)[0] : '';
-  const fallback = (brief.match(/^# (.+)$/m) || [])[1] || '';
+  const fallback = (brief.match(/^# (?!Goal\b)(.+)$/m) || [])[1] || '';
   return plainMarkdown((paragraph || fallback).replace(/^\s*[-*] /gm, ''));
 };
 
@@ -87,7 +93,7 @@ const ago = (epochSeconds) => {
   return `${Math.floor(s / 86400)}d`;
 };
 
-const buildItem = ({ meta, phase, notes, goal }, tab) => {
+const buildItem = ({ meta, phase, notes, goal }, tab, group) => {
   const suffix = tab && tab.windowName.match(/-(review|blocked|done)$/);
   const tabClosed = !tab;
   const status = tabClosed ? 'done' : suffix ? SUFFIX_STATUS[suffix[1]] : 'working';
@@ -125,35 +131,45 @@ const buildItem = ({ meta, phase, notes, goal }, tab) => {
     notes,
     snapshot,
     flags,
+    groupId: group.group,
+    groupLabel: group.label,
+    groupColor: group.color,
+    groupSource: group.source,
+    groupConfirmed: group.confirmed,
+    subgroupId: group.subgroup || '',
+    subgroupLabel: group.subgroupLabel || '',
+    epic: group.epic,
   };
 };
 
 const isRecent = (iso) => Date.now() - Date.parse(iso) < ARCHIVE_WINDOW_DAYS * 86400 * 1000;
 
 // scope = { profile, sessionProfiles, panes }: a task only shows a tab its profile's pane owns.
-const collectItems = (stateDir, { profile = PRIMARY_PROFILE, sessionProfiles = new Map(), panes = listPanes() } = {}) => {
+const collectItems = (stateDir, { profile = PRIMARY_PROFILE, profileLabel = '', sessionProfiles = new Map(), panes = listPanes() } = {}) => {
   const tasks = readTasks(path.join(stateDir, 'tasks'));
+  const { groups, epics, subgroups } = readGroups(stateDir);
   const tabs = matchTaskTabs(tasks.map((t) => t.meta), panes, { profile, sessionProfiles });
   return tasks
     .filter((t) => t.meta.id && (!t.meta.archivedAt || tabs.has(t.meta.id) || isRecent(t.meta.archivedAt)))
-    .map((t) => ({ ...buildItem(t, tabs.get(t.meta.id)), tickets: ticketsOf(t.meta, profile) }))
+    .map((t) => ({ ...buildItem(t, tabs.get(t.meta.id), resolveGroup(t.meta, { groups, epics, subgroups, profile, profileLabel })), tickets: ticketsOf(t.meta, profile) }))
     .sort((a, b) => b.updated - a.updated);
 };
 
 const collectProfileItems = (profiles, panes = listPanes()) => {
   const sessionProfiles = sessionProfilesOf(profiles);
   return profiles.flatMap((p) =>
-    collectItems(p.stateDir, { profile: p.name, sessionProfiles, panes }).map((a) => ({ ...a, profile: p.name, key: taskKey(p.name, a.id) })),
+    collectItems(p.stateDir, { profile: p.name, profileLabel: p.label, sessionProfiles, panes }).map((a) => ({ ...a, profile: p.name, key: taskKey(p.name, a.id) })),
   );
 };
 
-const css = `:root{color-scheme:dark;--bg:#000516;--surface:#0c1121;--fg:#fff;--text:rgba(255,255,255,.7);--muted:rgba(255,255,255,.55);--line:rgba(255,255,255,.1);--soft:rgba(255,255,255,.05);--edge:rgba(255,255,255,.25);
---green:#baf764;--green-ink:#baf764;--green-30:rgba(186,247,100,.3);--green-12:rgba(186,247,100,.12);--blue-glow:#4a74ff;--amber:#ffc65c;--red:#ff6b6b;--red-45:rgba(255,107,107,.45);--stripe:rgba(255,107,107,.07);
---card-sheen:rgba(255,255,255,.05);--opus:#c7a6ff;--sonnet:#ffae7d;--fable:#ff9bd6;--haiku:#72d9cd;--gpt:#7fd1ff;--scrim:rgba(0,5,22,.55);--pre:#e6e9f2;
---display:"Clash Display",Arial,sans-serif;--body:Inter,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
-@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f4f6fb;--surface:#fff;--fg:#0b1020;--text:rgba(11,16,32,.78);--muted:rgba(11,16,32,.62);--line:rgba(11,16,32,.12);--soft:rgba(11,16,32,.04);--edge:rgba(11,16,32,.3);
+const LIGHT = `color-scheme:light;--green:#baf764;--bg:#f4f6fb;--surface:#fff;--fg:#0b1020;--text:rgba(11,16,32,.78);--muted:rgba(11,16,32,.62);--line:rgba(11,16,32,.12);--soft:rgba(11,16,32,.04);--edge:rgba(11,16,32,.3);
 --green-ink:#3f6b0a;--green-30:rgba(63,107,10,.35);--green-12:rgba(122,190,30,.14);--blue-glow:#2f5bff;--amber:#9a6200;--red:#d93636;--red-45:rgba(217,54,54,.5);--stripe:rgba(217,54,54,.07);
---card-sheen:rgba(11,16,32,.03);--opus:#6a3ed1;--sonnet:#a24c10;--fable:#a7306d;--haiku:#0b7066;--gpt:#0b5f8a;--scrim:rgba(11,16,32,.3);--pre:#1b2235}}
+--card-sheen:rgba(11,16,32,.03);--opus:#6a3ed1;--sonnet:#a24c10;--fable:#a7306d;--haiku:#0b7066;--gpt:#0b5f8a;--scrim:rgba(11,16,32,.3);--pre:#1b2235`;
+const DARK = `color-scheme:dark;--bg:#000516;--surface:#0c1121;--fg:#fff;--text:rgba(255,255,255,.7);--muted:rgba(255,255,255,.55);--line:rgba(255,255,255,.1);--soft:rgba(255,255,255,.05);--edge:rgba(255,255,255,.25);
+--green:#baf764;--green-ink:#baf764;--green-30:rgba(186,247,100,.3);--green-12:rgba(186,247,100,.12);--blue-glow:#4a74ff;--amber:#ffc65c;--red:#ff6b6b;--red-45:rgba(255,107,107,.45);--stripe:rgba(255,107,107,.07);
+--card-sheen:rgba(255,255,255,.05);--opus:#c7a6ff;--sonnet:#ffae7d;--fable:#ff9bd6;--haiku:#72d9cd;--gpt:#7fd1ff;--scrim:rgba(0,5,22,.55);--pre:#e6e9f2;`;
+const FONTS = '--display:"Clash Display",Arial,sans-serif;--body:Inter,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace';
+const css = `${themed({ light: LIGHT + ';' + FONTS, dark: DARK })}${themeButtonCss}
 *{box-sizing:border-box;margin:0}
 body{background:var(--bg);color:var(--text);font:400 14px/1.5 var(--body);-webkit-font-smoothing:antialiased;letter-spacing:-.01em}
 h1,h2{font-family:var(--display);font-weight:600;color:var(--fg);line-height:1.05}
@@ -256,9 +272,8 @@ pre{background:var(--surface);border:1px solid var(--line);border-radius:16px;pa
 .feedtop{padding:12px 16px 0}.seg{display:flex;border:1px solid var(--line);border-radius:999px;padding:3px;gap:3px}
 .seg button{flex:1;border:0;border-radius:999px;padding:8px 0;font:600 13px var(--body);color:var(--text);background:transparent;cursor:pointer}
 .seg button.on{background:var(--green-12);color:var(--fg);box-shadow:inset 0 0 0 1px var(--green-30)}
-.coordrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-top:12px}
-.coordrow button,.coordrow a{border:1px solid var(--line);border-radius:18px;padding:10px 12px;background:var(--soft);color:var(--fg);font:500 13px var(--body);text-align:left;cursor:pointer;display:flex;flex-direction:column;gap:6px;align-items:flex-start}.coordrow a{text-decoration:none}
 .feed{padding:4px 16px 24px}.sec{font:600 11px var(--body);color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin:18px 2px 10px}
+.cgroup:not(:has(.card:not([hidden]))){display:none}.cgh{font:600 12px var(--body);color:var(--muted);padding:2px 6px 8px}.cgroup+.cgroup{margin-top:6px}.csh{font:500 12px var(--body);color:var(--fg);padding:0 6px 6px}
 @media (max-width:640px){.lane{margin:0 16px}}`;
 
 const ctxMeterHtml = (ctx) => {
@@ -317,6 +332,16 @@ const FILTERS_HTML = `<div class="filters"><button class="chip" data-range="toda
 
 // reviews: mr-review-autoloop reviews waiting on a decision, shown after the workers' asks in Needs you.
 // drafts: loop drafts ({ loop, draft }) waiting on approval, shown after the reviews.
+const groupedCardsHtml = (list, served) => {
+  const cards = (items) => items.map((a) => cardHtml(a, served)).join('');
+  if (!served) return cards(list);
+  return groupTasks(list).map((g) => {
+    const { loose, subs } = subgroupsOf(list.filter((a) => a.groupId === g.id));
+    const nested = subs.map((s) => `<div class="cgroup"><div class="csh">${esc(s.label)}</div>${cards(s.items)}</div>`).join('');
+    return `<div class="cgroup"><div class="cgh">${esc(g.label)}</div>${cards(loose)}${nested}</div>`;
+  }).join('');
+};
+
 const columnHtml = (items, [title, dotClass, status], served, profile = '', reviews = [], drafts = []) => {
   const list = items.filter((a) => a.status === status);
   const shownReviews = status === 'review' ? reviews : [];
@@ -326,7 +351,7 @@ const columnHtml = (items, [title, dotClass, status], served, profile = '', revi
   const closeAll = served && status === 'done' ? ui.closeAllButtonHtml(list.filter((a) => served.closable.has(a.key)).length, profile) : '';
   const reviewCards = shownReviews.map((r) => reviewCardHtml(r, Date.now(), { served: Boolean(served), profile: profile || PRIMARY_PROFILE })).join('');
   const draftCards = shownDrafts.map(({ loop, draft }) => draftCardHtml(loop, draft, { served: Boolean(served), profile: profile || PRIMARY_PROFILE })).join('');
-  return `<div class="col" data-status="${status}"><div class="colhead"><span class="dot ${dotClass}"></span><h2>${title}</h2><span class="count" data-total="${total}">${total}</span>${closeAll}</div>${filters}${list.map((a) => cardHtml(a, served)).join('')}${reviewCards}${draftCards}</div>`;
+  return `<div class="col" data-status="${status}"><div class="colhead"><span class="dot ${dotClass}"></span><h2>${title}</h2><span class="count" data-total="${total}">${total}</span>${closeAll}</div>${filters}${groupedCardsHtml(list, served)}${reviewCards}${draftCards}</div>`;
 };
 
 const COLUMNS = [
@@ -360,28 +385,33 @@ const lanesHtml = (items, profiles, served, reviews = [], drafts = []) => {
       const myReviews = p.name === reviewLane ? reviews : [];
       const myDrafts = p.name === reviewLane ? drafts : [];
       const where = `${p.session ? `tmux session ${p.session} · ` : ''}${p.harness} · ledger ${p.stateDir.replace(process.env.HOME || '\0', '~')}`;
-      const consoleHtml = served ? ui.laneActionsHtml(p.name, p.label) : '';
       const toggle = `<button class="lanetoggle" type="button" data-lane-toggle="${esc(p.name)}" aria-expanded="true" title="Collapse or expand the ${esc(p.label)} lane">▾</button>`;
       const summary = `<span class="lanesum" data-lane-sum="${esc(p.name)}">${esc(laneSummary(mine, myReviews.length, myDrafts.length))}</span>`;
-      return `<section class="lane" data-profile="${esc(p.name)}"><div class="lanehead"><div class="lanetitle">${toggle}<span class="prof p${Math.min(index, 1)}">${esc(p.label)}</span><h2>${esc(p.label)}</h2><span class="meta">${esc(where)}</span>${summary}</div>${consoleHtml}</div>${boardHtml(mine, served, p.name, myReviews, myDrafts)}</section>`;
+      return `<section class="lane" data-profile="${esc(p.name)}"><div class="lanehead"><div class="lanetitle">${toggle}<span class="prof p${Math.min(index, 1)}">${esc(p.label)}</span><h2>${esc(p.label)}</h2><span class="meta">${esc(where)}</span>${summary}</div></div>${boardHtml(mine, served, p.name, myReviews, myDrafts)}</section>`;
     })
     .join('');
 };
 
+const clientItems = (items) => Object.fromEntries(items.map((a) => [a.key, { ...a, resume: { command: resumeCommand(a), href: resumeHref(a) } }]));
+
 const clientScript = (items, generatedAt, profiles = []) => `
-const ITEMS = ${JSON.stringify(Object.fromEntries(items.map((a) => [a.key, { ...a, resume: { command: resumeCommand(a), href: resumeHref(a) } }]))).replace(/</g, '\\u003c')};
+const ITEMS = ${JSON.stringify(clientItems(items)).replace(/</g, '\\u003c')};
 const PROFILES = ${JSON.stringify(profiles.map((p, index) => ({ name: p.name, label: p.label, tone: Math.min(index, 1) }))).replace(/</g, '\\u003c')};
 const GENERATED_AT = ${JSON.stringify(generatedAt)};
 const GENERATED_MS = ${Date.now()};
 const STALE_MS = ${STALE_ON_FOCUS_SECONDS * 1000};
 const LABEL = { working: 'working', review: 'needs you', blocked: 'blocked', done: 'done' };
 const JIRA_BROWSE = ${JSON.stringify(JIRA_BROWSE)};
-const JIRA_BOARD = ${JSON.stringify(JIRA_BOARD_URL)};
 const esc = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const snapshotLine = (l) => l.trimStart().startsWith('❯') ? '<span class="ghost">' + esc(l) + '  ← prompt line: may be a ghost suggestion</span>' : esc(l);
 const drawer = document.querySelector('.drawer');
 const KIND_LABEL = { html: 'HTML', video: 'Video', pdf: 'PDF', image: 'Image', svg: 'Image', text: 'Text' };
 const fileRowHtml = (f) => '<div class="frow"><div class="top"><span class="tag">' + esc(KIND_LABEL[f.kind] || f.kind) + '</span><a class="flink" href="' + esc(f.href) + '" target="_blank" rel="noopener noreferrer">' + esc(f.name) + '</a><span class="age">' + esc(f.age) + '</span></div><div class="where">' + esc(f.dir) + '</div></div>';
+const terminalLinkHtml = (a, look) => {
+  const live = a.win !== '-';
+  const href = live ? 'tmuxjump://' + encodeURIComponent(a.session) + '/' + a.win : a.resume.href;
+  return href ? '<a class="' + look + ' desktop-only" href="' + esc(href) + '">' + (live ? 'Open in terminal' : 'Resume in terminal') + '</a>' : '';
+};
 function openDrawer(id) {
   if (id.startsWith('review/')) { if (window.openReviewDrawer) window.openReviewDrawer(id); return; }
   if (id.startsWith('draft/')) { if (window.openDraftDrawer) window.openDraftDrawer(id); return; }
@@ -389,7 +419,6 @@ function openDrawer(id) {
   document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c.dataset.id === id));
   const live = a.win !== '-';
   const jump = live ? 'tmux select-window -t ' + a.session + ':' + a.win : a.resume.command;
-  const jumpHref = live ? 'tmuxjump://' + encodeURIComponent(a.session) + '/' + a.win : a.resume.href;
   const ask = (a.status === 'review' || a.status === 'blocked') && a.summary ? '<div class="askbox ' + a.status + '">' + (a.summaryHtml || esc(a.summary)) + '</div>' : '';
   const files = a.files && a.files.length ? '<h5>Files</h5><div class="files">' + a.files.map(fileRowHtml).join('') + '</div>' : '';
   const livePane = window.dashboardDrawer ? window.dashboardDrawer(a) : '';
@@ -402,8 +431,8 @@ function openDrawer(id) {
       <span>Phase</span><span>\${esc(a.phase || '-')}</span><span>Since</span><span>\${esc(a.since)}</span>
       <span>Last active</span><span>\${a.activity ? (a.activity === 'now' ? 'now' : esc(a.activity) + ' ago') : a.closedAgo ? 'archived ' + esc(a.closedAgo) + ' ago, tab closed' : 'tab closed'}</span></div>
     <h5>Ledger notes</h5><div class="tl">\${a.notes.length ? a.notes.slice().reverse().map(([t, n]) => '<div><b>' + esc(t) + '</b>' + (a.notesHtml ? n : esc(n)) + '</div>').join('') : '<div>no notes yet</div>'}</div>
-    \${a.snapshot.length && !livePane ? '<h5>Pane snapshot \\u00b7 ' + esc(GENERATED_AT) + '</h5><pre>' + a.snapshot.map(snapshotLine).join('\\n') + '</pre><div class="hint">Last lines of tmux capture-pane. A \\u276f line may be Claude\\'s grey suggestion, not text the worker typed.</div>' : ''}
-    \${jump ? '<div class="cmd desktop-only"><code>' + esc(jump) + '</code><button class="btn" data-copy="' + esc(jump) + '">Copy</button>' + (jumpHref ? '<a class="btn" href="' + esc(jumpHref) + '">' + (live ? 'Open in terminal' : 'Resume in terminal') + '</a>' : '') + '</div>' : ''}\`;
+    \${a.snapshot.length && !livePane && !window.openChat ? '<h5>Pane snapshot \\u00b7 ' + esc(GENERATED_AT) + '</h5><pre>' + a.snapshot.map(snapshotLine).join('\\n') + '</pre><div class="hint">Last lines of tmux capture-pane. A \\u276f line may be Claude\\'s grey suggestion, not text the worker typed.</div>' : ''}
+    \${jump ? '<div class="cmd desktop-only"><code>' + esc(jump) + '</code><button class="btn" data-copy="' + esc(jump) + '">Copy</button>' + terminalLinkHtml(a, 'btn') + '</div>' : ''}\`;
   document.body.classList.add('open');
   history.replaceState(null, '', '#' + encodeURIComponent(id));
   if (window.dashboardDrawerOpened) window.dashboardDrawerOpened(a);
@@ -412,7 +441,7 @@ function closeDrawer() {
   if (window.dashboardDrawerClosed) window.dashboardDrawerClosed();
   document.body.classList.remove('open');
   document.querySelectorAll('.card.sel').forEach((c) => c.classList.remove('sel'));
-  history.replaceState(null, '', location.pathname);
+  history.replaceState(null, '', location.pathname + (window.dashboardRouteHash ? window.dashboardRouteHash() : ''));
 }
 const FILTER_KEY = 'agents.doneFilter';
 const readFilter = () => { try { return JSON.parse(localStorage.getItem(FILTER_KEY)) || { range: 'today' }; } catch (_) { return { range: 'today' }; } };
@@ -464,13 +493,13 @@ document.addEventListener('change', (e) => {
     setFilter({ range: 'custom', from: custom.querySelector('[data-from]').value, to: custom.querySelector('[data-to]').value });
   }
 });
-function reloadIfIdle() { if (!(window.dashboardBusy && window.dashboardBusy())) location.reload(); }
+function reloadIfIdle() { if (window.dashboardRefresh) return window.dashboardRefresh(); if (!(window.dashboardBusy && window.dashboardBusy())) location.reload(); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - GENERATED_MS > STALE_MS) reloadIfIdle(); });
 document.addEventListener('click', (e) => {
   const laneToggle = e.target.closest('[data-lane-toggle]');
   if (laneToggle) return toggleLane(laneToggle.dataset.laneToggle);
   const refresh = e.target.closest('#refresh');
-  if (refresh) { refresh.textContent = 'Refreshing…'; setTimeout(() => location.reload(), 1500); return; }
+  if (refresh && !window.dashboardRefresh) { refresh.textContent = 'Refreshing…'; setTimeout(() => location.reload(), 1500); return; }
   const chip = e.target.closest('[data-range]');
   if (chip) return setFilter({ ...filter, range: chip.dataset.range });
   const copy = e.target.closest('[data-copy]');
@@ -478,7 +507,7 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('.x') || e.target.classList.contains('scrim')) return closeDrawer();
   if (e.target.closest('.card a[href]')) return;
   const card = e.target.closest('.card');
-  if (card) openDrawer(card.dataset.id);
+  if (card) return window.openChat && ITEMS[card.dataset.id] ? window.openChat(card.dataset.id) : openDrawer(card.dataset.id);
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 applyFilter();
@@ -490,9 +519,7 @@ function buildPhoneFeed() {
   if (lanes.length < 2 || !matchMedia('(max-width: 640px)').matches) return;
   const top = document.createElement('div');
   top.className = 'feedtop';
-  top.innerHTML = '<div class="seg">' + ['all', ...PROFILES.map((p) => p.name)].map((n, i) => '<button type="button" data-feed="' + esc(n) + '"' + (i ? '' : ' class="on"') + '>' + (n === 'all' ? 'All' : esc((PROFILES.find((p) => p.name === n) || {}).label || n)) + '</button>').join('') + '</div>'
-    + '<div class="coordrow">' + PROFILES.map((p) => '<button type="button" data-act="coordinator" data-profile="' + esc(p.name) + '">' + profileBadge(p.name) + 'Coordinator</button>').join('')
-    + (PROFILES.some((p) => p.name === ${JSON.stringify(PRIMARY_PROFILE)}) ? '<a href="' + esc(JIRA_BOARD) + '" target="_blank" rel="noopener noreferrer">' + profileBadge(${JSON.stringify(PRIMARY_PROFILE)}) + 'My Jira board</a>' : '') + '</div>';
+  top.innerHTML = '<div class="seg">' + ['all', ...PROFILES.map((p) => p.name)].map((n, i) => '<button type="button" data-feed="' + esc(n) + '"' + (i ? '' : ' class="on"') + '>' + (n === 'all' ? 'All' : esc((PROFILES.find((p) => p.name === n) || {}).label || n)) + '</button>').join('') + '</div>';
   const feed = document.createElement('div');
   feed.className = 'feed';
   for (const [title, statuses] of [['Needs you', ['review', 'blocked']], ['Working', ['working']], ['Done', ['done']]]) {
@@ -512,8 +539,17 @@ function buildPhoneFeed() {
   });
 }
 buildPhoneFeed();
-if (location.hash) openDrawer(decodeURIComponent(location.hash.slice(1)));
+if (location.hash && !document.body.classList.contains('served')) openDrawer(decodeURIComponent(location.hash.slice(1)));
 `;
+
+// The parts /api/board sends again: the sidebar list, the board and the tasks that can still change.
+const boardParts = (items, { served, profiles = [], reviews = [], drafts = [] }) => ({
+  sidebar: sidebarListHtml({ items, profiles, reviews, drafts }),
+  board: profiles.length > 1 ? lanesHtml(items, profiles, served, reviews, drafts) : boardHtml(items, served, '', reviews, drafts),
+  items: clientItems(items.filter((a) => a.win !== '-' || Date.now() / 1000 - a.updated < RECENT_SECONDS)),
+  needsYou: needsYouCount(items, reviews, drafts),
+});
+const needsYouCount = (items, reviews, drafts) => items.filter((a) => a.status === 'review' || a.status === 'blocked').length + reviews.length + drafts.length;
 
 const liveUrl = () => `http://127.0.0.1:${process.env.COORDINATOR_DASHBOARD_PORT || DEFAULT_PORT}/`;
 
@@ -530,12 +566,12 @@ const render = (items, options = {}) => {
   const reloadNote = reloadSeconds >= 60 ? `${reloadSeconds / 60} min` : `${reloadSeconds}s`;
   const metaRefresh = served ? '' : `<meta http-equiv="refresh" content="${PAGE_RELOAD_SECONDS}">`;
   const refreshHref = served ? '/' : 'tmuxjump://refresh';
-  const actions = served ? (laned ? '' : ui.headerActionsHtml) : ui.readOnlyHintHtml(liveUrl());
+  const actions = served ? ui.jiraBoardLinkHtml : ui.readOnlyHintHtml(liveUrl());
   const shell = Boolean(served);
   const loops = (served && served.loops) || [];
   const drafts = served ? options.drafts || [] : [];
   const filesButton = served && served.files && !shell ? '<a class="btn quiet" href="/files">Files</a>' : '';
-  const needsYou = items.filter((a) => a.status === 'review' || a.status === 'blocked').length + (options.reviews || []).length + drafts.length;
+  const sideList = shell ? sidebarListHtml({ items, profiles: profiles.length ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], reviews: options.reviews || [], drafts }) : '';
   const board = laned ? lanesHtml(items, profiles, served, options.reviews || [], drafts) : boardHtml(items, served, '', options.reviews || [], drafts);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -544,14 +580,14 @@ ${metaRefresh}
 ${faviconLink(items)}
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link href="https://api.fontshare.com/v2/css?f[]=clash-display@600&display=swap" rel="stylesheet">
-<style>${css}${ui.actionsCss}${spriteCss}${reviewsCss}${jiraCss}${served ? reviewDrawerCss + shellCss + loopsCss + draftsCss : ''}${served && served.files ? filesCss : ''}</style>
-<script${nonce}>document.documentElement.style.setProperty('--shimmer-delay', -(Date.now() % ${SHIMMER_MS}) + 'ms');</script></head><body${served ? ` class="served${served.remote ? ' remote' : ''}"` : ''}>
-${shell ? `<div class="shell">${railHtml({ loops, files: Boolean(served.files), needsYou })}<div class="main">` : ''}
-<div class="topbar"><div class="brand"><h1>Agents</h1><span class="pill">coordinator ledger + tmux</span></div><div class="right">${actions}${filesButton}<div class="meta">snapshot ${generatedAt} · reloads every ${reloadNote}</div><a class="btn" id="refresh" href="${refreshHref}">↻ Refresh</a></div></div>
-${spriteDefsHtml(items.map((a) => spriteKind({ status: a.status, live: a.win !== '-' })))}
-${shell ? `<div class="boardarea">${board}</div><section class="loopview" hidden></section></div></div>${tabBarHtml({ loops, files: Boolean(served.files) })}` : board}
+<style>${css}${ui.actionsCss}${spriteCss}${reviewsCss}${jiraCss}${served ? reviewDrawerCss + shellCss + loopsCss + draftsCss + sidebarCss + chatCss : ''}${served && served.files ? filesCss : ''}</style>
+<script${nonce}>${themeHeadScript};document.documentElement.style.setProperty('--shimmer-delay', -(Date.now() % ${SHIMMER_MS}) + 'ms');</script></head><body${served ? ` class="served${served.remote ? ' remote' : ''}"` : ''}>
+${shell ? `<div class="shell">${sidebarHtml({ list: sideList, navHtml: sideNavHtml({ files: Boolean(served.files) }), loopsHtml: sideLoopsHtml(loops) })}<div class="main"><section class="chatview"></section><div class="boardarea" hidden>` : ''}
+<div class="topbar"><div class="brand"><h1>${shell ? 'Board' : 'Agents'}</h1><span class="pill">coordinator ledger + tmux</span></div><div class="right">${actions}${filesButton}<div class="meta">snapshot <span data-snapshot>${generatedAt}</span> · ${shell ? 'updates' : 'reloads'} every ${reloadNote}</div>${shell ? '' : themeButtonHtml}<a class="btn" id="refresh" href="${refreshHref}">↻ Refresh</a></div></div>
+${spriteDefsHtml(shell ? Object.keys(SPRITES) : items.map((a) => spriteKind({ status: a.status, live: a.win !== '-' })))}
+${shell ? `<div class="boardbody">${board}</div></div><section class="loopview" hidden></section>${served.files ? filesViewHtml(profiles) : ''}</div></div>${tabBarHtml({ loops, files: Boolean(served.files) })}` : board}
 <div class="scrim"></div><aside class="drawer"></aside>${served ? '<div class="toast" role="status" aria-live="polite"></div>' : ''}
-<script${nonce}>${clientScript(items, generatedAt, profiles)}${served ? ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + shellScript : ''}</script></body></html>`;
+<script${nonce}>${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }])}${themeScript}${served ? ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
 };
 
 const writePage = (stateDir, out, options = {}) => {
@@ -567,7 +603,7 @@ const writePage = (stateDir, out, options = {}) => {
   }
 };
 
-module.exports = { DEFAULT_PORT, css, collectItems, collectProfileItems, render, writePage };
+module.exports = { DEFAULT_PORT, css, parseGoal, buildItem, collectItems, collectProfileItems, boardParts, render, writePage };
 
 if (require.main === module) {
   const [stateDir, out] = process.argv.slice(2);

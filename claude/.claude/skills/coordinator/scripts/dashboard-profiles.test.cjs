@@ -113,10 +113,11 @@ after(() => {
 });
 
 describe('page', () => {
-  test('renders one lane per profile, each with its own coordinator console', () => {
+  test('renders one lane per profile, without a coordinator console: the sidebar has the coordinators', () => {
     assert.match(env.page, /class="lane" data-profile="twism"/);
     assert.match(env.page, /class="lane" data-profile="personal"/);
-    assert.match(env.page, /<form class="msg" data-profile="personal"/);
+    assert.doesNotMatch(env.page, /<form class="msg"|data-act="coordinator"/);
+    assert.match(env.page, /href="#coordinator\/personal"/);
     assert.match(env.page, /data-id="personal\/mimic-bug"/);
   });
 });

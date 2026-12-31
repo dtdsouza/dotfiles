@@ -71,6 +71,8 @@ const promptIsReady = (lines, harness = 'claude') => {
   return hasInputBox && !hasDialog;
 };
 
+const hasDialog = (lines) => lines.filter((l) => l.trim()).slice(-PROMPT_SCAN_LINES).some((l) => /[❯›]\s*\d+\.|Do you want to|Press enter to continue|Would you like to/.test(l));
+
 // A trailing `;` in a tmux argument is a command separator, so those go as hex key codes.
 const typeLiteral = (paneId, text) => {
   const trailing = text.length - text.replace(/;+$/, '').length;
@@ -176,6 +178,19 @@ const capturePeek = (pane) => {
   return { lines: kept.slice(-PEEK_LINES), command: pane.command };
 };
 
+// What the chat needs to know about a pane: which agent process it runs and whether a dialog hides its prompt.
+const paneState = (pane) => ({ agentPid: pane.agentPid, command: pane.command, dialog: HARNESS_COMMANDS.includes(pane.command) && hasDialog(capturePane(pane.id)) });
+
+const chatCoordinator = (scope = {}) => paneState(resolveCoordinator(listPanes(), scope));
+
+const chatTask = (scope, id) => {
+  validTaskId(id);
+  const meta = readLedger(scope.stateDir).find((m) => m.id === id);
+  if (!meta) throw new ActionError(`Task ${id} is not in the ledger.`);
+  const { pane } = ownTab(meta, listPanes(), scope);
+  return { meta, pane: pane ? paneState(pane) : null };
+};
+
 const peekTask = async (scope, id) => capturePeek(resolveTaskPane(scope, id));
 
 const peekCoordinator = async (scope = {}) => capturePeek(resolveCoordinator(listPanes(), scope));
@@ -234,6 +249,8 @@ module.exports = {
   sendToCoordinator,
   peekTask,
   peekCoordinator,
+  chatCoordinator,
+  chatTask,
   replyToTask,
   replyableTaskIds,
   focusCoordinator,

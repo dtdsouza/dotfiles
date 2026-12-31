@@ -82,7 +82,7 @@ const listPanes = () => {
     }));
   const started = paneStartTimes([...new Set(panes.map((p) => p.pid).filter(Boolean))]);
   const agents = panes.length ? runningAgents() : new Map();
-  return panes.map(({ tty, ...p }) => ({ ...p, command: agentOn(agents, tty)?.comm || p.command, startedAt: started.get(p.pid) }));
+  return panes.map(({ tty, ...p }) => ({ ...p, command: agentOn(agents, tty)?.comm || p.command, agentPid: agentOn(agents, tty)?.pid, startedAt: started.get(p.pid) }));
 };
 
 const sessionProfilesOf = (profiles) => new Map(profiles.filter((p) => p.session).map((p) => [p.session, p.name]));

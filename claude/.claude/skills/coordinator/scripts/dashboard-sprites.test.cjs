@@ -2,7 +2,7 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const { GRID_WIDTH, GRID_HEIGHT, SPRITES, spriteKind, spriteFrames, spriteHtml, spriteDefsHtml, spriteCss } = require('./dashboard-sprites.cjs');
 
-const KINDS = ['working', 'review', 'blocked', 'done-open', 'done-closed'];
+const KINDS = ['working', 'review', 'blocked', 'done-open', 'done-closed', 'coordinator'];
 
 describe('spriteKind', () => {
   test('maps each card status to its sprite', () => {
@@ -67,6 +67,14 @@ describe('spriteHtml', () => {
     assert.doesNotMatch(spriteHtml('working', '"><script>x</script>'), /<script>/);
   });
 
+  test('the coordinator wears a suit and tie, which no worker does', () => {
+    const cells = (kind) => new Set(spriteFrames(kind).join(''));
+    assert.ok(cells('coordinator').has('n') && cells('coordinator').has('T'));
+    const tie = (id) => spriteHtml('coordinator', id).match(/--px-tie:([^;"]+)/)[1];
+    assert.notEqual(tie('coordinator-twism'), tie('coordinator-personal'));
+    for (const kind of KINDS.filter((k) => k !== 'coordinator')) assert.ok(!cells(kind).has('n'), kind);
+  });
+
   test('unknown kinds render nothing', () => {
     assert.equal(spriteHtml('nope', 'x'), '');
   });
@@ -92,8 +100,8 @@ describe('spriteCss', () => {
     for (const cls of used) assert.match(spriteCss, new RegExp(`\\.${cls}\\{fill:`));
   });
 
-  test('has a light-theme override and keeps one still frame under reduced motion', () => {
-    assert.match(spriteCss, /prefers-color-scheme:light/);
+  test('has a dark-theme override and keeps one still frame under reduced motion', () => {
+    assert.match(spriteCss, /:root\[data-theme=dark\]\{--px-ink/);
     assert.match(spriteCss, /prefers-reduced-motion:reduce\)\{\.spr svg\{animation:none/);
   });
 

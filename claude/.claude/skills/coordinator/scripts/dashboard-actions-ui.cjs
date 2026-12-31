@@ -1,5 +1,5 @@
 // Markup, styles and client script for the action controls; only the served page gets them.
-const SERVED_RELOAD_SECONDS = 60;
+const SERVED_RELOAD_SECONDS = 15;
 const CONFIRM_MS = 4000;
 const TOAST_MS = 3500;
 const PEEK_POLL_MS = 3000;
@@ -8,7 +8,6 @@ const APPROVE_POLL_MS = 2000;
 const APPROVE_WAIT_MS = 3 * 60 * 1000;
 const TAP_TARGET_PX = 44;
 
-const { PRIMARY_PROFILE } = require('./profiles.cjs');
 const { JIRA_BOARD_URL } = require('./dashboard-jira.cjs');
 
 const jiraBoardLinkHtml = `<a class="btn quiet" href="${JIRA_BOARD_URL}" target="_blank" rel="noopener noreferrer">My Jira board</a>`;
@@ -45,12 +44,6 @@ const actionsCss = `.actions{display:flex;align-items:center;gap:8px;flex-wrap:w
 .mini,.chip{display:inline-flex;align-items:center;padding:0 14px;font-size:13px}.x{width:${TAP_TARGET_PX}px;height:${TAP_TARGET_PX}px}
 .msg,.reply{min-height:${TAP_TARGET_PX + 6}px}.msg input,.reply input,.custom input{font-size:16px;min-height:${TAP_TARGET_PX}px}.msg .btn,.reply .btn{padding:0 16px}
 .foot{flex-wrap:wrap}.foot .acts{flex-wrap:wrap}}`;
-
-const headerActionsHtml = `<div class="actions"><form class="msg" autocomplete="off"><input name="text" maxlength="2000" placeholder="Message coordinator" aria-label="Message coordinator" enterkeyhint="send"><button class="btn" type="submit">Send</button></form><button class="btn quiet" data-act="coordinator" type="button">Coordinator</button><button class="btn quiet desktop-only" data-act="focus" type="button">Go to coordinator</button>${jiraBoardLinkHtml}</div>`;
-
-// One per swimlane: every control names its profile, so nothing typed here can reach the other lane.
-const laneActionsHtml = (profile, label) =>
-  `<div class="actions"><form class="msg" data-profile="${esc(profile)}" autocomplete="off"><input name="text" maxlength="2000" placeholder="Message the ${esc(label)} coordinator" aria-label="Message the ${esc(label)} coordinator" enterkeyhint="send"><button class="btn" type="submit">Send</button></form><button class="btn quiet" data-act="coordinator" data-profile="${esc(profile)}" type="button">Coordinator</button><button class="btn quiet desktop-only" data-act="focus" data-profile="${esc(profile)}" type="button">Go to coordinator</button>${profile === PRIMARY_PROFILE ? jiraBoardLinkHtml : ''}</div>`;
 
 const replyFormHtml = (id) =>
   `<form class="reply" data-reply="${esc(id)}" autocomplete="off"><input name="text" maxlength="2000" placeholder="Reply to this worker" aria-label="Reply to ${esc(id)}" enterkeyhint="send"><button class="btn" type="submit">Send</button></form>`;
@@ -93,15 +86,6 @@ async function run(button, path, body, after) {
 const typing = () => [...document.querySelectorAll('.msg input, .reply input')].some((i) => i === document.activeElement || i.value !== '');
 window.dashboardBusy = () => typing() || document.body.classList.contains('open') || !!document.querySelector('.armed, .approving');
 const profileBody = (el, body) => (el && el.dataset.profile ? { ...body, profile: el.dataset.profile } : body);
-document.addEventListener('submit', (e) => {
-  const form = e.target.closest('form.msg');
-  if (!form) return;
-  e.preventDefault();
-  const input = form.querySelector('input');
-  const text = input.value.trim();
-  if (!text) return input.focus();
-  run(form.querySelector('button'), '/api/message', profileBody(form, { text }), () => { input.value = ''; input.blur(); });
-});
 function armed(button, label) {
   if (button.classList.contains('armed')) { button.classList.remove('armed'); clearTimeout(button.armTimer); return true; }
   const original = button.textContent;
@@ -145,18 +129,6 @@ function startPeek(id) {
   peekId = id;
   refreshPeek();
   peekTimer = setInterval(() => { if (!document.hidden) refreshPeek(); }, ${PEEK_POLL_MS});
-}
-function openCoordinatorDrawer(profile) {
-  if (window.dashboardLeaveReview) window.dashboardLeaveReview();
-  document.querySelectorAll('.card.sel').forEach((c) => c.classList.remove('sel'));
-  const peek = coordinatorPeekId(profile);
-  const label = profile ? ((typeof PROFILES !== 'undefined' && PROFILES.find((p) => p.name === profile)) || { label: profile }).label + ' coordinator' : 'Coordinator';
-  drawer.innerHTML = '<div class="dhead"><span class="pill">coordinator</span><button class="x" title="Close (Esc)">\u2715</button></div><h2>' + esc(label) + '</h2>'
-    + peekBoxHtml(peek)
-    + '<form class="reply" data-reply="' + esc(peek) + '" autocomplete="off"><input name="text" maxlength="2000" placeholder="Message coordinator" aria-label="Message coordinator" enterkeyhint="send"><button class="btn" type="submit">Send</button></form>'
-    + '<div class="hint">Typed into the coordinator\\'s prompt with a [via dashboard] prefix. Permission dialogs and menus must be answered in the terminal.</div>';
-  document.body.classList.add('open');
-  startPeek(peek);
 }
 window.dashboardDrawer = (a) => REPLYABLE.has(a.id)
   ? peekBoxHtml(a.id)
@@ -248,12 +220,11 @@ document.addEventListener('click', (e) => {
   const peekButton = e.target.closest('[data-peek]');
   if (peekButton) {
     e.stopPropagation();
+    if (window.openChat) return window.openChat(peekButton.dataset.peek, 'terminal');
     openDrawer(peekButton.dataset.peek);
     document.querySelector('.drawer .peek')?.scrollIntoView({ block: 'start' });
     return;
   }
-  const coordinator = e.target.closest('[data-act="coordinator"]');
-  if (coordinator) return openCoordinatorDrawer(coordinator.dataset.profile || '');
   const focus = e.target.closest('[data-act="focus"]');
   if (focus) return run(focus, '/api/coordinator/focus', profileBody(focus, {}));
   const approve = e.target.closest('[data-approve]');
@@ -269,8 +240,7 @@ setInterval(reloadIfIdle, ${SERVED_RELOAD_SECONDS * 1000});
 module.exports = {
   SERVED_RELOAD_SECONDS,
   actionsCss,
-  headerActionsHtml,
-  laneActionsHtml,
+  jiraBoardLinkHtml,
   readOnlyHintHtml,
   replyFormHtml,
   peekButtonHtml,
