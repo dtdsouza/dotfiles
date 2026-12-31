@@ -21,12 +21,12 @@ const fakeElement = (name) => {
     getBoundingClientRect: () => ({ width: 300 }), scrollIntoView() {}, append() {}, remove() {}, closest: () => null, matches: () => false, contains: () => false,
     focus() { this.focused = true; }, blur() {}, insertAdjacentHTML() {}, replaceChildren() {},
     querySelectorAll: () => [],
-    querySelector(selector) { if (!found.has(selector)) found.set(selector, fakeElement(selector)); return found.get(selector); },
+    querySelector(selector) { if (/\.armed|\.approving/.test(selector)) return null; if (!found.has(selector)) found.set(selector, fakeElement(selector)); return found.get(selector); },
   };
 };
 
 // respond(path) => { status, body } or a promise of one; missing elements are selectors that find nothing.
-const openPage = (html, { hash = '', respond = () => ({ status: 200, body: { ok: true } }), missing = ['.armed, .approving', 'textarea.dfedit', '.tabbar .tdot'], reduced = false } = {}) => {
+const openPage = (html, { hash = '', respond = () => ({ status: 200, body: { ok: true } }), missing = ['textarea.dfedit', '.tabbar .tdot'], reduced = false } = {}) => {
   const script = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].pop()[1];
   const documentElement = fakeElement('html');
   const body = fakeElement('body');

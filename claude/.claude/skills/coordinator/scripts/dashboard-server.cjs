@@ -8,7 +8,7 @@ const http = require('http');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { promisify } = require('util');
-const { DEFAULT_PORT, css, collectProfileItems, boardParts, readNotes, render, writePage } = require('./dashboard.cjs');
+const { DEFAULT_PORT, css, collectProfileItems, boardParts, changedParts, readNotes, render, writePage } = require('./dashboard.cjs');
 const actions = require('./dashboard-actions.cjs');
 const { PRIMARY_PROFILE, loadProfiles, taskKey, parseTaskKey } = require('./profiles.cjs');
 const { sessionProfilesOf } = require('./task-tabs.cjs');
@@ -356,9 +356,7 @@ const pageModel = (context) => {
 
 const readBoard = (context) => {
   const { items, options } = pageModel(context);
-  const parts = boardParts(items, options);
-  const version = crypto.createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
-  return context.url.searchParams.get('since') === version ? { version, unchanged: true } : { ...parts, version };
+  return changedParts(boardParts(items, options), Object.fromEntries(context.url.searchParams));
 };
 
 // The request names a task or a profile, never a file; what leaves here is only what toEntries() keeps.

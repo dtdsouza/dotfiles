@@ -5,8 +5,8 @@ const { render } = require('./dashboard.cjs');
 const { openPage } = require('./test-page.cjs');
 
 const item = (id, extra = {}) => ({
-  id, key: id, profile: 'twism', tab: id, status: 'working', win: '-', pane: '-', session: 'twism', harness: 'claude', model: 'sonnet', effort: '-', ctx: '', ctxMeter: '', where: '/w', since: '', phase: '', activity: '',
-  updated: 1, closedAgo: '1h', summary: `${id} summary`, goal: `${id} goal`, notes: [['12-01 10:00', `${id} NOTE`]], snapshot: ['TERMINAL'], flags: [], groupId: 'g', groupLabel: 'G', tickets: [], ...extra,
+  id, key: id, profile: 'twism', tab: id, status: 'working', win: '-', pane: '-', session: 'twism', harness: 'claude', model: 'sonnet', effort: '-', ctx: '', ctxMeter: '', where: '/w', since: '', phase: '',
+  updated: 1, archived: true, summary: `${id} summary`, goal: `${id} goal`, notes: [['12-01 10:00', `${id} NOTE`]], snapshot: ['TERMINAL'], flags: [], groupId: 'g', groupLabel: 'G', tickets: [], ...extra,
 });
 const served = () => ({ csrf: 'x', nonce: 'n', closable: new Set(), replyable: new Set(), remote: false, files: false, loops: [] });
 const page = (options) => openPage(render([item('map-pins'), item('map-tiles')], { served: served(), profiles: [{ name: 'twism', label: 'Twism' }] }), options);

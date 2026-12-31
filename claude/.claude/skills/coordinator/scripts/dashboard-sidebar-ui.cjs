@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spriteHtml, spriteKind } = require('./dashboard-sprites.cjs');
-const { groupTasks, subgroupsOf } = require('./groups.cjs');
+const { byRecency, groupTasks, subgroupsOf } = require('./groups.cjs');
 const { reviewCardId } = require('./dashboard-reviews.cjs');
 const { draftCardId } = require('./loops-drafts.cjs');
 const { themeButtonHtml } = require('./dashboard-theme.cjs');
@@ -19,13 +19,12 @@ const RANK = { review: 0, blocked: 1, working: 2, done: 3 };
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const nameOf = (a) => String(a.tab || a.id).replace(/-(review|blocked|done)$/, '');
-const ageOf = (a) => a.activity || a.closedAgo || '';
 const badge = (n) => (n ? `<b class="nb">${n}</b>` : '');
 const mark = (g) => `<i class="gm"${Number.isInteger(g.color) ? ` style="--h:${g.color}"` : ''}></i>`;
 
 const agentRow = (a) => {
   const search = [a.id, a.tab, a.goal, a.summary, a.groupLabel, a.subgroupLabel, ...(a.tickets || [])].join(' ').toLowerCase().slice(0, 600);
-  return `<a class="arow s-${a.status}-row" href="#chat/${esc(encodeURIComponent(a.key))}" data-key="${esc(a.key)}" data-text="${esc(search)}" title="${esc(a.goal || a.id)}"><span class="aspr">${spriteHtml(spriteKind({ status: a.status, live: a.win !== '-' }), a.id)}</span><span class="at"><span class="an">${esc(nameOf(a))}</span><span class="ag">${esc(a.goal || '')}</span></span><span class="dot s-${a.status}" title="${STATUS_LABEL[a.status]}"></span><small>${esc(ageOf(a))}</small></a>`;
+  return `<a class="arow s-${a.status}-row" href="#chat/${esc(encodeURIComponent(a.key))}" data-key="${esc(a.key)}" data-text="${esc(search)}" title="${esc(a.goal || a.id)}"><span class="aspr">${spriteHtml(spriteKind({ status: a.status, live: a.win !== '-' }), a.id)}</span><span class="at"><span class="an">${esc(nameOf(a))}</span><span class="ag">${esc(a.goal || '')}</span></span><span class="dot s-${a.status}" title="${STATUS_LABEL[a.status]}"></span><small data-ago="${esc(a.key)}"></small></a>`;
 };
 
 const coordinatorRow = (p) =>
@@ -34,7 +33,7 @@ const coordinatorRow = (p) =>
 const waitingRow = (id, title, note) =>
   `<button class="arow" type="button" data-open="${esc(id)}" data-text="${esc(`${title} ${note}`.toLowerCase())}"><span class="aspr">${spriteHtml('review', id)}</span><span class="at"><span class="an">${esc(title)}</span><span class="ag">${esc(note)}</span></span><span class="dot s-review" title="needs you"></span></button>`;
 
-const byUrgency = (a, b) => RANK[a.status] - RANK[b.status] || b.updated - a.updated;
+const byUrgency = (a, b) => RANK[a.status] - RANK[b.status] || byRecency(a, b);
 
 const doneFold = (id, done) => (done.length ? `<details class="olds" data-group="${esc(id)}:done"><summary>${done.length} done</summary>${done.map(agentRow).join('')}</details>` : '');
 const isOpenTask = (a) => a.status !== 'done';

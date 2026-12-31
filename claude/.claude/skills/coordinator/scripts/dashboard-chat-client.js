@@ -123,6 +123,7 @@ function showChat(key, mode) {
   refreshChat(true);
 }
 function leaveChat() { clearInterval(chat.timer); chat = NO_CHAT; activeKey = ''; applyList(); }
+function showGone() { leaveChat(); chatView.innerHTML = '<p class="note">This agent is not in the list any more.</p>'; }
 // Another screen is open: the conversation, its scroll position and a half-written message stay.
 function parkChat() { clearInterval(chat.timer); chat = { ...chat, timer: 0 }; activeKey = ''; applyList(); }
 function resumeChat() {
@@ -138,7 +139,7 @@ window.renderChatRoute = (route) => {
   const last = stored('agents.lastChat', '');
   const wanted = route.view === 'chat' ? route.key : route.view === 'home' && !phoneWidth.matches ? (last && known(last) ? last : ':coordinator:' + PROFILES[0].name) : '';
   if (!wanted) return parkChat();
-  if (!known(wanted)) { leaveChat(); chatView.innerHTML = '<p class="note">This agent is not in the list any more.</p>'; return; }
+  if (!known(wanted)) return showGone();
   if (route.view === 'chat') store('agents.lastChat', wanted);
   if (chat.key !== wanted) showChat(wanted);
   else if (!chat.timer) resumeChat();
@@ -181,27 +182,41 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && ch
 document.querySelector('#refresh').addEventListener('click', (e) => { e.preventDefault(); window.dashboardRefresh(); });
 
 // Fresh lists without reloading the page, so a reader keeps their place.
-let boardHtml = '';
-let boardVersion = '';
+let versions = VERSIONS;
+// A board that came while the user was busy with the old one; it is shown at the next quiet moment.
+let waitingBoard = null;
+function showWaitingBoard() {
+  if (waitingBoard === null || window.dashboardBusy()) return;
+  document.querySelector('.boardbody').innerHTML = waitingBoard;
+  waitingBoard = null;
+  applyFilter();
+  applyCollapsed(readCollapsed());
+  buildPhoneFeed();
+}
+function takeItems(next) {
+  if (next.items) {
+    const kept = new Set(next.keys);
+    Object.keys(ITEMS).forEach((key) => { if (!kept.has(key)) delete ITEMS[key]; });
+    Object.assign(ITEMS, next.items);
+  }
+  Object.entries(next.times).forEach(([key, updated]) => { if (ITEMS[key]) ITEMS[key] = { ...ITEMS[key], updated }; });
+}
+function takeBoard(next) {
+  takeItems(next);
+  if (next.sidebar !== undefined) listEl.innerHTML = next.sidebar;
+  if (next.board !== undefined) waitingBoard = next.board;
+  versions = next.versions || versions;
+  applyList();
+  if (chat.key && !known(chat.key)) showGone();
+  else if (chat.key) paintHead();
+  showWaitingBoard();
+  paintAges();
+}
 window.dashboardRefresh = async () => {
   if (document.hidden) return;
   try {
-    const next = await readChat('/api/board' + (boardVersion ? '?since=' + boardVersion : ''));
+    const next = await readChat('/api/board?' + Object.entries(versions).map(([part, version]) => part + '=' + encodeURIComponent(version)).join('&'));
     document.querySelector('[data-snapshot]').textContent = new Date().toLocaleTimeString('en-GB', { hour12: false });
-    if (next.unchanged) return;
-    Object.assign(ITEMS, next.items);
-    if (listEl.innerHTML !== next.sidebar && listEl.dataset.html !== next.sidebar) { listEl.innerHTML = next.sidebar; listEl.dataset.html = next.sidebar; }
-    applyList();
-    document.querySelectorAll('[data-needs]').forEach((b) => { b.textContent = next.needsYou || ''; b.hidden = !next.needsYou; });
-    if (chat.key) paintHead();
-    const board = document.querySelector('.boardbody');
-    if (next.board !== boardHtml && !(window.dashboardBusy && window.dashboardBusy())) {
-      board.innerHTML = next.board;
-      boardHtml = next.board;
-      boardVersion = next.version;
-      applyFilter();
-      applyCollapsed(readCollapsed());
-      buildPhoneFeed();
-    }
+    takeBoard(next);
   } catch (err) { if (/reload/.test(err.message)) toast(err.message, false); }
 };

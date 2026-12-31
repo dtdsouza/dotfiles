@@ -36,15 +36,6 @@ const readReviews = (file = reviewsFile()) => {
   }
 };
 
-const age = (iso, now) => {
-  const then = Date.parse(iso);
-  if (Number.isNaN(then)) return '';
-  const minutes = Math.max(0, Math.round((now - then) / 60000));
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
-};
-
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const FAILED_PIPELINES = new Set(['failed', 'canceled']);
 const SHORT_SHA = 8;
@@ -67,24 +58,24 @@ const liveHintsHtml = (live) => {
   return warns.map((w) => `<div class="warn">${esc(w)}</div>`).join('') + (approvers.length ? `<div class="line">approved by ${esc(approvers.join(', '))}</div>` : '');
 };
 
-const reviewCardHtml = (r, now = Date.now(), { served = false, profile = PRIMARY_PROFILE } = {}) => {
+const reviewCardHtml = (r, { served = false, profile = PRIMARY_PROFILE } = {}) => {
   const iid = reviewIid(r);
   const verdict = VERDICTS.has(r.verdict) ? r.verdict : 'UNKNOWN';
   const tier = TIERS.has(r.tier) ? r.tier : '?';
   const mrLink = MR_URL.test(r.url || '') ? `<a class="mini" href="${esc(r.url)}" target="_blank" rel="noopener noreferrer">MR</a>` : '';
   const tickets = ticketTagsHtml((Array.isArray(r.jira) ? r.jira : []).filter((key) => TICKET.test(String(key))));
   const dry = r.dry_run ? '<span class="tag">dry run</span>' : '';
-  const when = r.reviewed_at ? `reviewed ${age(r.reviewed_at, now)}` : 'reviewed';
+  const reviewedAt = Math.floor((Date.parse(r.reviewed_at) || 0) / 1000);
   const approve = served && REF.test(r.ref) && usableSha(r)
     ? `<button class="mini approve" type="button" data-approve="${esc(r.ref)}" data-sha="${esc(r.head_sha)}" title="Approve at ${esc(String(r.head_sha).slice(0, SHORT_SHA))}; the poller sends it to GitLab on its next tick">Approve</button>`
     : '';
   const decide = !served && Number.isInteger(iid) ? `<div class="line">tell the coordinator <code>approve !${iid}</code> or <code>skip !${iid}</code></div>` : '';
   const sha = usableSha(r) ? ` data-review="${esc(r.ref)}" data-sha="${esc(r.head_sha)}"` : '';
-  return `<div class="card ask rvcard" data-id="${esc(reviewCardId(r))}" data-profile="${esc(profile)}"${sha} data-updated="${Math.floor((Date.parse(r.reviewed_at) || now) / 1000)}">`
+  return `<div class="card ask rvcard" data-id="${esc(reviewCardId(r))}" data-profile="${esc(profile)}"${sha} data-updated="${reviewedAt}">`
     + `<h4><span class="rvref">${esc(r.ref)}</span></h4>`
     + `<div class="row"><span class="tag">review</span><span class="tag">${tier}</span><span class="rvverdict v-${verdict.toLowerCase()}">${verdict.replace(/_/g, ' ')}</span>${tickets}${dry}</div>`
     + `<div class="goal">${esc(r.title || '')}</div><div class="line">${postedCounts(r.posted)}</div>${liveHintsHtml(r.live)}${decide}`
-    + `<div class="foot"><span class="age">${esc(when)}</span><span class="acts">${approve}${mrLink}</span></div></div>`;
+    + `<div class="foot"><span class="age" data-reviewed="${reviewedAt}">reviewed</span><span class="acts">${approve}${mrLink}</span></div></div>`;
 };
 
 const validTarget = ({ ref, head_sha: headSha }) => typeof ref === 'string' && REF.test(ref) && typeof headSha === 'string' && HEAD_SHA.test(headSha);

@@ -167,9 +167,12 @@ test('the page is compressed when the browser accepts it, with its own protectio
 });
 
 test('GET /api/board sends almost nothing when nothing changed, and is compressed otherwise', async () => {
-  const { version } = (await get('/api/board')).json();
-  const again = (await get(`/api/board?since=${encodeURIComponent(version)}`)).json();
-  assert.deepEqual(again, { ok: true, version, unchanged: true });
+  const { versions } = (await get('/api/board')).json();
+  const { times, ...again } = (await get(`/api/board?${new URLSearchParams(versions)}`)).json();
+  assert.deepEqual(again, { ok: true, versions });
+  assert.deepEqual(Object.keys(times), ['map-pins']);
+  const partly = (await get(`/api/board?${new URLSearchParams({ ...versions, sidebar: 'old' })}`)).json();
+  assert.deepEqual(['sidebar' in partly, 'board' in partly, 'items' in partly], [true, false, false]);
   const packed = await get('/api/board', { 'Accept-Encoding': 'gzip' });
   assert.equal(packed.headers['content-encoding'], 'gzip');
   assert.equal(packed.headers['cache-control'], 'no-store');

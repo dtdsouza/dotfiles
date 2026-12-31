@@ -2,6 +2,7 @@
 // Usage: dashboard.cjs <state-dir> [out-file]   (out-file defaults to <state-dir>/status.html)
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { faviconLink } = require('./favicon.cjs');
 const { tmux } = require('./tmux.cjs');
 const { ADOPT_HINT, listPanes, matchTaskTabs, sessionProfilesOf } = require('./task-tabs.cjs');
@@ -9,7 +10,7 @@ const ui = require('./dashboard-actions-ui.cjs');
 const { filesCss, filesScript, filesViewHtml } = require('./dashboard-files-ui.cjs');
 const { SPRITES, spriteKind, spriteHtml, spriteDefsHtml, spriteCss } = require('./dashboard-sprites.cjs');
 const { PRIMARY_PROFILE, loadProfiles, taskKey } = require('./profiles.cjs');
-const { groupTasks, subgroupsOf, readGroups, resolveGroup } = require('./groups.cjs');
+const { byRecency, groupTasks, subgroupsOf, readGroups, resolveGroup } = require('./groups.cjs');
 const { readReviews, reviewCardHtml, reviewsCss } = require('./dashboard-reviews.cjs');
 const { reviewDrawerCss, reviewDrawerScript } = require('./dashboard-review-ui.cjs');
 const { JIRA_BROWSE, jiraCss, ticketsOf, ticketTagsHtml } = require('./dashboard-jira.cjs');
@@ -88,14 +89,6 @@ const captureSnapshot = (pane) =>
     .filter((l) => l && !/^[─━\s]+$/.test(l))
     .slice(-SNAPSHOT_LINES);
 
-const ago = (epochSeconds) => {
-  const s = Math.max(0, Math.floor(Date.now() / 1000) - epochSeconds);
-  if (s < 60) return 'now';
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h`;
-  return `${Math.floor(s / 86400)}d`;
-};
-
 const buildItem = ({ meta, phase, notes, goal }, tab, group) => {
   const suffix = tab && tab.windowName.match(/-(review|blocked|done)$/);
   const tabClosed = !tab;
@@ -126,9 +119,8 @@ const buildItem = ({ meta, phase, notes, goal }, tab, group) => {
     where: (meta.workdir || '').replace(process.env.HOME || '\0', '~'),
     since: (meta.createdAt || '').slice(0, 16).replace('T', ' '),
     phase,
-    activity: tab ? ago(tab.activity) : '',
     updated: tab ? tab.activity : Math.floor(Date.parse(meta.archivedAt || meta.createdAt) / 1000) || 0,
-    closedAgo: !tab && meta.archivedAt ? ago(Math.floor(Date.parse(meta.archivedAt) / 1000)) : '',
+    archived: Boolean(meta.archivedAt),
     summary: lastNote,
     goal,
     notes,
@@ -155,7 +147,7 @@ const collectItems = (stateDir, { profile = PRIMARY_PROFILE, profileLabel = '', 
   return tasks
     .filter((t) => t.meta.id && (!t.meta.archivedAt || tabs.has(t.meta.id) || isRecent(t.meta.archivedAt)))
     .map((t) => ({ ...buildItem(t, tabs.get(t.meta.id), resolveGroup(t.meta, { groups, epics, subgroups, profile, profileLabel })), tickets: ticketsOf(t.meta, profile) }))
-    .sort((a, b) => b.updated - a.updated);
+    .sort(byRecency);
 };
 
 const collectProfileItems = (profiles, panes = listPanes()) => {
@@ -325,9 +317,8 @@ const cardHtml = (a, served) => {
   const replyable = Boolean(served && served.replyable.has(a.key));
   const reply = replyable ? ui.replyFormHtml(a.key) : '';
   const peek = replyable ? ui.peekButtonHtml(a.key) : '';
-  const age = a.activity ? (a.activity === 'now' ? 'active now' : `active ${a.activity} ago`) : a.closedAgo ? `done ${a.closedAgo === 'now' ? 'just now' : a.closedAgo + ' ago'}` : 'tab closed';
   const sprite = spriteHtml(spriteKind({ status: a.status, live }), a.id);
-  return `<div class="card ${cls}" data-id="${esc(a.key)}" data-profile="${esc(a.profile)}" data-updated="${a.updated}">${sprite}<h4>${esc(a.tab)}${wid}</h4>${meta}${goal}${note}${a.flags.map((f) => `<div class="warn">⚠ ${esc(f)}</div>`).join('')}${reply}<div class="foot"><span class="age">${age}</span><span class="acts">${peek}${close}${copy}</span></div></div>`;
+  return `<div class="card ${cls}" data-id="${esc(a.key)}" data-profile="${esc(a.profile)}">${sprite}<h4>${esc(a.tab)}${wid}</h4>${meta}${goal}${note}${a.flags.map((f) => `<div class="warn">⚠ ${esc(f)}</div>`).join('')}${reply}<div class="foot"><span class="age" data-ago="${esc(a.key)}" data-long></span><span class="acts">${peek}${close}${copy}</span></div></div>`;
 };
 
 const FILTERS_HTML = `<div class="filters"><button class="chip" data-range="today">Today</button><button class="chip" data-range="7">7 days</button><button class="chip" data-range="30">30 days</button><button class="chip" data-range="all">All</button><button class="chip" data-range="custom">Custom</button>
@@ -352,7 +343,7 @@ const columnHtml = (items, [title, dotClass, status], served, profile = '', revi
   const total = list.length + shownReviews.length + shownDrafts.length;
   const filters = status === 'done' ? FILTERS_HTML : '';
   const closeAll = served && status === 'done' ? ui.closeAllButtonHtml(list.filter((a) => served.closable.has(a.key)).length, profile) : '';
-  const reviewCards = shownReviews.map((r) => reviewCardHtml(r, Date.now(), { served: Boolean(served), profile: profile || PRIMARY_PROFILE })).join('');
+  const reviewCards = shownReviews.map((r) => reviewCardHtml(r, { served: Boolean(served), profile: profile || PRIMARY_PROFILE })).join('');
   const draftCards = shownDrafts.map(({ loop, draft }) => draftCardHtml(loop, draft, { served: Boolean(served), profile: profile || PRIMARY_PROFILE })).join('');
   return `<div class="col" data-status="${status}"><div class="colhead"><span class="dot ${dotClass}"></span><h2>${title}</h2><span class="count" data-total="${total}">${total}</span>${closeAll}</div>${filters}${groupedCardsHtml(list, served)}${reviewCards}${draftCards}</div>`;
 };
@@ -432,7 +423,7 @@ function drawerHtml(a, more) {
     <div class="kv"><span>Task id</span><span>\${esc(a.id)}</span>\${(a.tickets || []).length ? '<span>Tickets</span><span>' + a.tickets.map((k) => '<a class="tag jira" href="' + esc(JIRA_BROWSE + k) + '" target="_blank" rel="noopener noreferrer">' + esc(k) + '</a>').join(' ') + '</span>' : ''}<span>Workdir</span><span>\${esc(a.where)}</span>
       <span>Model</span><span>\${esc(a.model)}/\${esc(a.effort)}</span>\${a.ctxMeter ? '<span>Context</span><span>' + a.ctxMeter + '</span>' : ''}
       <span>Phase</span><span>\${esc(a.phase || '-')}</span><span>Since</span><span>\${esc(a.since)}</span>
-      <span>Last active</span><span>\${a.activity ? (a.activity === 'now' ? 'now' : esc(a.activity) + ' ago') : a.closedAgo ? 'archived ' + esc(a.closedAgo) + ' ago, tab closed' : 'tab closed'}</span></div>
+      <span>Last active</span><span>\${ageText(a, true)}</span></div>
     <h5>Ledger notes</h5>\${notes}
     \${(a.snapshot || []).length ? '<h5>Pane snapshot \\u00b7 ' + esc(GENERATED_AT) + '</h5><pre>' + a.snapshot.map(snapshotLine).join('\\n') + '</pre><div class="hint">Last lines of tmux capture-pane. A \\u276f line may be Claude\\'s grey suggestion, not text the worker typed.</div>' : ''}
     \${jump ? '<div class="cmd desktop-only"><code>' + esc(jump) + '</code><button class="btn" data-copy="' + esc(jump) + '">Copy</button>' + terminalLinkHtml(a, 'btn') + '</div>' : ''}\`;
@@ -477,7 +468,7 @@ const filterBounds = (f) => {
 function applyFilterTo(col) {
   const [lo, hi] = filterBounds(filter);
   const cards = [...col.querySelectorAll('.card')];
-  cards.forEach((c) => { const t = Number(c.dataset.updated) * 1000; c.hidden = !(t >= lo && t <= hi); });
+  cards.forEach((c) => { const t = Number(ITEMS[c.dataset.id] ? ITEMS[c.dataset.id].updated : c.dataset.updated) * 1000; c.hidden = !(t >= lo && t <= hi); });
   const shown = cards.filter((c) => !c.hidden).length;
   col.querySelector('.count').textContent = shown === cards.length ? String(cards.length) : shown + ' of ' + cards.length;
   col.querySelector('.empty').hidden = shown > 0;
@@ -529,6 +520,7 @@ document.addEventListener('click', (e) => {
   if (card) return window.openChat && ITEMS[card.dataset.id] ? window.openChat(card.dataset.id) : openDrawer(card.dataset.id);
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+paintAges();
 applyFilter();
 applyCollapsed(readCollapsed());
 // Option 5 of the two-coordinator review: on a phone the lanes become one feed, most urgent first.
@@ -562,13 +554,31 @@ if (location.hash && !document.body.classList.contains('served')) openDrawer(dec
 `;
 
 // The parts /api/board sends again: the sidebar list, the board and the tasks that can still change.
-const boardParts = (items, { served, profiles = [], reviews = [], drafts = [] }) => ({
-  sidebar: sidebarListHtml({ items, profiles, reviews, drafts }),
-  board: profiles.length > 1 ? lanesHtml(items, profiles, served, reviews, drafts) : boardHtml(items, served, '', reviews, drafts),
-  items: clientItems(items.filter((a) => a.win !== '-' || Date.now() / 1000 - a.updated < RECENT_SECONDS), served),
-  needsYou: needsYouCount(items, reviews, drafts),
-});
-const needsYouCount = (items, reviews, drafts) => items.filter((a) => a.status === 'review' || a.status === 'blocked').length + reviews.length + drafts.length;
+// A live tab's activity time moves all the time, so it travels apart from them, in `times`.
+const boardParts = (items, { served, profiles = [], reviews = [], drafts = [] }) => {
+  const isLive = (a) => a.win !== '-';
+  const changing = items.filter((a) => isLive(a) || Date.now() / 1000 - a.updated < RECENT_SECONDS);
+  return {
+    sidebar: sidebarListHtml({ items, profiles: profiles.length ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], reviews, drafts }),
+    board: profiles.length > 1 ? lanesHtml(items, profiles, served, reviews, drafts) : boardHtml(items, served, '', reviews, drafts),
+    items: clientItems(changing.map(({ updated, ...a }) => (isLive(a) ? a : { ...a, updated })), served),
+    keys: items.map((a) => a.key),
+    times: Object.fromEntries(items.filter(isLive).map((a) => [a.key, a.updated])),
+  };
+};
+const partVersions = ({ sidebar, board, items, keys }) =>
+  Object.fromEntries(Object.entries({ sidebar, board, items: { items, keys } }).map(([name, part]) => [name, crypto.createHash('sha256').update(JSON.stringify(part)).digest('base64url')]));
+// Only the parts whose version differs from the one the page has.
+const changedParts = (parts, known) => {
+  const versions = partVersions(parts);
+  const changed = (name) => known[name] !== versions[name];
+  return {
+    versions, times: parts.times,
+    ...(changed('sidebar') ? { sidebar: parts.sidebar } : {}),
+    ...(changed('board') ? { board: parts.board } : {}),
+    ...(changed('items') ? { items: parts.items, keys: parts.keys } : {}),
+  };
+};
 
 const liveUrl = () => `http://127.0.0.1:${process.env.COORDINATOR_DASHBOARD_PORT || DEFAULT_PORT}/`;
 
@@ -590,8 +600,8 @@ const render = (items, options = {}) => {
   const loops = (served && served.loops) || [];
   const drafts = served ? options.drafts || [] : [];
   const filesButton = served && served.files && !shell ? '<a class="btn quiet" href="/files">Files</a>' : '';
-  const sideList = shell ? sidebarListHtml({ items, profiles: profiles.length ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], reviews: options.reviews || [], drafts }) : '';
-  const board = laned ? lanesHtml(items, profiles, served, options.reviews || [], drafts) : boardHtml(items, served, '', options.reviews || [], drafts);
+  const parts = shell ? boardParts(items, { ...options, drafts }) : null;
+  const board = parts ? parts.board : laned ? lanesHtml(items, profiles, null, options.reviews || []) : boardHtml(items, null, '', options.reviews || []);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 ${metaRefresh}
@@ -601,12 +611,12 @@ ${faviconLink(items)}
 <link href="https://api.fontshare.com/v2/css?f[]=clash-display@600&display=swap" rel="stylesheet">
 <style>${css}${ui.actionsCss}${spriteCss}${reviewsCss}${jiraCss}${served ? reviewDrawerCss + shellCss + loopsCss + draftsCss + sidebarCss + chatCss : ''}${served && served.files ? filesCss : ''}</style>
 <script${nonce}>${themeHeadScript};document.documentElement.style.setProperty('--shimmer-delay', -(Date.now() % ${SHIMMER_MS}) + 'ms');</script></head><body${served ? ` class="served${served.remote ? ' remote' : ''}"` : ''}>
-${shell ? `<div class="shell">${sidebarHtml({ list: sideList, navHtml: sideNavHtml({ files: Boolean(served.files) }), loopsHtml: sideLoopsHtml(loops) })}<div class="main"><section class="chatview"></section><div class="boardarea" hidden>` : ''}
+${shell ? `<div class="shell">${sidebarHtml({ list: parts.sidebar, navHtml: sideNavHtml({ files: Boolean(served.files) }), loopsHtml: sideLoopsHtml(loops) })}<div class="main"><section class="chatview"></section><div class="boardarea" hidden>` : ''}
 <div class="topbar"><div class="brand"><h1>${shell ? 'Board' : 'Agents'}</h1><span class="pill">coordinator ledger + tmux</span></div><div class="right">${actions}${filesButton}<div class="meta">snapshot <span data-snapshot>${generatedAt}</span> · ${shell ? 'updates' : 'reloads'} every ${reloadNote}</div>${shell ? '' : themeButtonHtml}<a class="btn" id="refresh" href="${refreshHref}">↻ Refresh</a></div></div>
 ${spriteDefsHtml(shell ? Object.keys(SPRITES) : items.map((a) => spriteKind({ status: a.status, live: a.win !== '-' })))}
 ${shell ? `<div class="boardbody">${board}</div></div><section class="loopview" hidden></section>${served.files ? filesViewHtml(profiles) : ''}</div></div>${tabBarHtml({ loops, files: Boolean(served.files) })}` : board}
 <div class="scrim"></div><aside class="drawer"></aside>${served ? '<div class="toast" role="status" aria-live="polite"></div>' : ''}
-<script${nonce}>${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? PAGE_LIB + ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
+<script${nonce}>${PAGE_LIB}${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? `const VERSIONS = ${JSON.stringify(partVersions(parts))};` + ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
 };
 
 const writePage = (stateDir, out, options = {}) => {
@@ -622,7 +632,7 @@ const writePage = (stateDir, out, options = {}) => {
   }
 };
 
-module.exports = { DEFAULT_PORT, css, parseGoal, readNotes, buildItem, collectItems, collectProfileItems, boardParts, render, writePage };
+module.exports = { DEFAULT_PORT, css, parseGoal, readNotes, buildItem, collectItems, collectProfileItems, boardParts, partVersions, changedParts, render, writePage };
 
 if (require.main === module) {
   const [stateDir, out] = process.argv.slice(2);

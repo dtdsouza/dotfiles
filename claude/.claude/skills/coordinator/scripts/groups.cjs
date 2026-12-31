@@ -137,6 +137,13 @@ const groupTasks = (items) =>
     })
     .sort((a, b) => urgency(b) - urgency(a) || a.label.localeCompare(b.label));
 
+// Newest first, but agents active in the same ten minutes keep one order: they take turns every few
+// seconds, and a list that jumps is hard to read and has to be sent again.
+const RECENCY_STEP_SECONDS = 600;
+const step = (a) => Math.floor(a.updated / RECENCY_STEP_SECONDS);
+const isLive = (a) => a.win !== '-';
+const byRecency = (a, b) => step(b) - step(a) || Number(isLive(b)) - Number(isLive(a)) || (isLive(a) ? 0 : b.updated - a.updated) || String(a.id).localeCompare(String(b.id));
+
 // A group's tasks: those directly in it, and one entry per subgroup with its own tasks.
 const subgroupsOf = (items) => ({
   loose: items.filter((a) => !a.subgroupId),
@@ -258,7 +265,7 @@ const main = ([command, stateDir, profile, profileLabel, ...args]) => {
   if (output) console.log(output);
 };
 
-module.exports = { readGroups, resolveGroup, groupTasks, subgroupsOf };
+module.exports = { byRecency, readGroups, resolveGroup, groupTasks, subgroupsOf };
 
 if (require.main === module) {
   try {

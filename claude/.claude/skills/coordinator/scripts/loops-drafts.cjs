@@ -91,7 +91,7 @@ const draftCardHtml = (loopId, d, { served = false, profile = PRIMARY_PROFILE } 
   const jira = d.jira.action === 'create' ? 'new Jira bug' : d.jira.action === 'comment' ? `comment on ${d.jira.key}` : 'no Jira';
   const held = d.status === 'held' ? `<div class="warn">held: ${esc(d.heldReason || 'needs your approval')}</div>` : '';
   const hint = served ? '' : `<div class="line">answer it on the served dashboard</div>`;
-  return `<div class="card ask dfcard" data-id="${esc(draftCardId(loopId, d))}" data-profile="${esc(profile)}" data-draft="${esc(d.id)}" data-loop="${esc(loopId)}" data-updated="${Math.floor((Date.parse(d.createdAt) || Date.now()) / 1000)}">`
+  return `<div class="card ask dfcard" data-id="${esc(draftCardId(loopId, d))}" data-profile="${esc(profile)}" data-draft="${esc(d.id)}" data-loop="${esc(loopId)}" data-updated="${Math.floor((Date.parse(d.createdAt) || 0) / 1000)}">`
     + `<h4>${esc(d.title || 'Triage draft')}</h4>`
     + `<div class="row"><span class="tag">triage draft</span><span class="tag">${esc(d.channel.name || d.channel.id)}</span><span class="tag">${esc(KIND_LABEL[d.kind])}</span>${d.dryRun ? '<span class="tag">dry run</span>' : ''}</div>`
     + `<div class="goal">${esc(d.summary)}</div><div class="line">Slack reply as the app · ${esc(jira)}</div>${held}${hint}`
