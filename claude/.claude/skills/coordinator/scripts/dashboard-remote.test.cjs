@@ -365,8 +365,8 @@ describe('served page controls', () => {
     assert.doesNotMatch(body, /data-reply="no-pane"/);
   });
 
-  test('offers a coordinator button that is not desktop-only', () => {
-    assert.match(env.localPage.body, /<button class="btn quiet" data-act="coordinator" type="button">/);
+  test('offers the coordinator chat', () => {
+    assert.match(env.localPage.body, /<a class="arow" href="#coordinator\/twism"/);
   });
 
   test('ships inline scripts that parse', () => {

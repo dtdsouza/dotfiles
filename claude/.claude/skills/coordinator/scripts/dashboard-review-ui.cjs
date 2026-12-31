@@ -2,7 +2,7 @@
 
 // The review panel: a drawer variant the served page opens from a review card. It fetches
 // /api/reviews/detail and renders every field through esc(); the MR author steers that text.
-// Uses CSRF, drawer, esc, closeDrawer and JIRA_BROWSE from the scripts it is appended to.
+// Uses esc, getJson, showDrawer, fillDrawer and JIRA_BROWSE from the scripts it is appended to.
 
 const reviewDrawerCss = `
 .drawer.review{width:640px}
@@ -29,7 +29,6 @@ const SEVERITY_ORDER = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'NIT', 'UNKNOWN'];
 const OPEN_SEVERITIES = new Set(['CRITICAL', 'HIGH', 'MEDIUM']);
 const WHERE_LABEL = { inline: 'inline comment', note: 'in the MR note', local: 'kept local', duplicate: 'posted earlier' };
 const RECHECK_LABEL = { holds: 're-check: holds', does_not_hold: 're-check: does not hold' };
-let reviewShown = '';
 const reviewCardFor = (id) => [...document.querySelectorAll('.rvcard')].find((c) => c.dataset.id === id);
 const timeOf = (iso) => { const t = new Date(iso); return Number.isNaN(t.getTime()) ? String(iso || '') : t.toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit' }); };
 const outLink = (href, label) => '<a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>';
@@ -52,7 +51,7 @@ function liveHtml(live) {
   return (live.head_moved ? '<div class="askbox flag">Pushed since the review: GitLab will refuse this approve. A new head gets its own review.</div>' : '')
     + '<div class="rvlive">' + bits.filter(Boolean).join(' \\u00b7 ') + '<span class="age"> \\u00b7 as of ' + esc(timeOf(live.fetched_at)) + '</span></div>';
 }
-const reviewHeadHtml = (tier) => '<div class="dhead"><span class="pill"><span class="dot s-review"></span>review' + (tier ? ' \\u00b7 ' + esc(tier) : '') + '</span><button class="x" title="Close (Esc)">\\u2715</button></div>';
+const reviewHeadHtml = (tier) => '<div class="dhead"><span class="pill"><span class="dot s-review"></span>review' + (tier ? ' \\u00b7 ' + esc(tier) : '') + '</span><button class="x" aria-label="Close" title="Close (Esc)">\\u2715</button></div>';
 const reviewBarHtml = (ref, sha, url) => '<div class="rvbar"><button class="mini approve" type="button" data-approve="' + esc(ref) + '" data-sha="' + esc(sha) + '">Approve</button>'
   + (url ? '<a class="mini" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">Open MR</a>' : '') + '<span class="age">at ' + esc(sha.slice(0, 8)) + '</span></div>';
 function reviewDrawerHtml(d) {
@@ -71,37 +70,21 @@ function reviewDrawerHtml(d) {
     + (d.commits.length ? '<h5>Commits</h5><pre>' + d.commits.map(esc).join('\\n') + '</pre>' : '')
     + '<div class="hint">MR and review text is shown as plain text. GitLab links need the VPN.</div>';
 }
-const showingReview = (id) => reviewShown === id && drawer.classList.contains('review');
 async function openReviewDrawer(id) {
   const card = reviewCardFor(id);
   if (!card || !card.dataset.sha) return;
-  if (window.dashboardDrawerClosed) window.dashboardDrawerClosed();
-  document.querySelectorAll('.card').forEach((c) => c.classList.toggle('sel', c === card));
   const ref = card.dataset.review;
   const sha = card.dataset.sha;
   const mrLink = card.querySelector('a.mini[href]');
   const bar = reviewBarHtml(ref, sha, mrLink ? mrLink.getAttribute('href') : '');
-  reviewShown = id;
-  drawer.classList.add('review');
-  drawer.innerHTML = reviewHeadHtml('') + '<h2>' + esc(ref) + '</h2><div class="hint">Loading the review\\u2026</div>' + bar;
-  document.body.classList.add('open');
-  history.replaceState(null, '', '#' + encodeURIComponent(id));
+  const head = reviewHeadHtml('') + '<h2>' + esc(ref) + '</h2>';
+  const turn = showDrawer({ kind: 'review', id, html: head + '<div class="hint">Loading the review\\u2026</div>' + bar });
   try {
-    const res = await fetch('/api/reviews/detail?ref=' + encodeURIComponent(ref) + '&head_sha=' + encodeURIComponent(sha), { credentials: 'same-origin', cache: 'no-store', headers: { 'X-Dashboard-Token': CSRF } });
-    const data = await res.json().catch(() => ({}));
-    if (res.status === 403 && data.reload) throw new Error('The dashboard server restarted: reload the page.');
-    if (!res.ok || !data.ok) throw new Error(data.error || 'Could not load the review (HTTP ' + res.status + ').');
-    if (showingReview(id)) drawer.innerHTML = reviewDrawerHtml(data) + bar;
+    fillDrawer(turn, reviewDrawerHtml(await getJson('/api/reviews/detail?ref=' + encodeURIComponent(ref) + '&head_sha=' + encodeURIComponent(sha))) + bar);
   } catch (err) {
-    if (showingReview(id)) drawer.innerHTML = reviewHeadHtml('') + '<h2>' + esc(ref) + '</h2><div class="askbox blocked">' + esc(err.message) + '</div>' + bar;
+    fillDrawer(turn, head + '<div class="askbox blocked">' + esc(err.message) + '</div>' + bar);
   }
 }
-const leaveReview = () => { reviewShown = ''; drawer.classList.remove('review'); };
-const baseDrawerOpened = window.dashboardDrawerOpened;
-const baseDrawerClosed = window.dashboardDrawerClosed;
-window.dashboardDrawerOpened = (a) => { leaveReview(); if (baseDrawerOpened) baseDrawerOpened(a); };
-window.dashboardDrawerClosed = () => { leaveReview(); if (baseDrawerClosed) baseDrawerClosed(); };
-window.dashboardLeaveReview = leaveReview;
 window.openReviewDrawer = openReviewDrawer;
 if (location.hash.startsWith('#review')) openReviewDrawer(decodeURIComponent(location.hash.slice(1)));
 `;

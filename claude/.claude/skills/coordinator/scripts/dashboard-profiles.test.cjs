@@ -113,10 +113,10 @@ after(() => {
 });
 
 describe('page', () => {
-  test('renders one lane per profile, each with its own coordinator console', () => {
+  test('renders one lane per profile, and the coordinators in the sidebar', () => {
     assert.match(env.page, /class="lane" data-profile="twism"/);
     assert.match(env.page, /class="lane" data-profile="personal"/);
-    assert.match(env.page, /<form class="msg" data-profile="personal"/);
+    assert.match(env.page, /href="#coordinator\/personal"/);
     assert.match(env.page, /data-id="personal\/mimic-bug"/);
   });
 });

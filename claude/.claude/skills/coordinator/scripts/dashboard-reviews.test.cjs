@@ -55,13 +55,13 @@ const SHA = 'dc816155f198034826fd76a714ff532c80acd616';
 
 describe('reviewCardHtml', () => {
   test('a Needs-you card with its MR link, tier, verdict, counts and age', () => {
-    const html = reviewCardHtml(review({ head_sha: SHA }), NOW);
+    const html = reviewCardHtml(review({ head_sha: SHA }));
     assert.match(html, /^<div class="card ask rvcard" data-id="review\/platform\/monorepo!1188@dc816155"/);
     assert.match(html, /href="https:\/\/code\.twism\.info\/platform\/monorepo\/-\/merge_requests\/1188"/);
     assert.match(html, />T3</);
     assert.match(html, /APPROVE WITH NITS/);
     assert.match(html, /2 inline · 0 in a note · 6 kept local/);
-    assert.match(html, /reviewed 2 h ago/);
+    assert.match(html, /<span class="age" data-reviewed="\d+">reviewed<\/span>/);
   });
 
   test('escapes the MR title, which the MR author controls', () => {
@@ -78,24 +78,24 @@ describe('reviewCardHtml', () => {
   });
 
   test('marks a dry run', () => {
-    assert.match(reviewCardHtml(review({ dry_run: true }), NOW), /dry run/);
+    assert.match(reviewCardHtml(review({ dry_run: true })), /dry run/);
   });
 
   test('shows the linked Jira keys as tags', () => {
-    const html = reviewCardHtml(review({ jira: ['TWISM-21343', 'bogus'] }), NOW);
+    const html = reviewCardHtml(review({ jira: ['TWISM-21343', 'bogus'] }));
     assert.match(html, /href="https:\/\/twism\.atlassian\.net\/browse\/TWISM-21343"/);
     assert.ok(!html.includes('bogus'));
   });
 
   test('warns when the poller saw a push or a red pipeline, and names other approvers', () => {
-    const html = reviewCardHtml(review({ live: { head_moved: true, pipeline: 'failed', approved_by: ['rodney', '<x>'], fetched_at: '2026-11-11T14:58:00+00:00' } }), NOW);
+    const html = reviewCardHtml(review({ live: { head_moved: true, pipeline: 'failed', approved_by: ['rodney', '<x>'], fetched_at: '2026-11-11T14:58:00+00:00' } }));
     assert.match(html, /pushed since the review/);
     assert.match(html, /pipeline failed/);
     assert.match(html, /approved by rodney, &lt;x&gt;/);
   });
 
   test('the file copy tells the coordinator command instead of an Approve button', () => {
-    const html = reviewCardHtml(review({ head_sha: SHA }), NOW);
+    const html = reviewCardHtml(review({ head_sha: SHA }));
     assert.ok(!html.includes('data-approve'));
     assert.match(html, /<code>approve !1188<\/code>/);
   });
@@ -104,11 +104,11 @@ describe('reviewCardHtml', () => {
 describe('approve button', () => {
   test('only the served page gets one, pinned to the reviewed head sha', () => {
     const r = review({ head_sha: SHA });
-    assert.match(reviewCardHtml(r, NOW, { served: true }), /data-approve="platform\/monorepo!1188" data-sha="dc816155f198034826fd76a714ff532c80acd616"/);
+    assert.match(reviewCardHtml(r, { served: true }), /data-approve="platform\/monorepo!1188" data-sha="dc816155f198034826fd76a714ff532c80acd616"/);
   });
 
   test('no button and no card id without a usable head sha', () => {
-    const html = reviewCardHtml(review({ head_sha: '"><b>' }), NOW, { served: true });
+    const html = reviewCardHtml(review({ head_sha: '"><b>' }), { served: true });
     assert.ok(!html.includes('data-approve'));
     assert.ok(!html.includes('<b>'));
   });

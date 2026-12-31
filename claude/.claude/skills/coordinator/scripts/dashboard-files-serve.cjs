@@ -5,15 +5,17 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { resolveViewable } = require('./dashboard-files-policy.cjs');
+const { esc } = require('./dashboard-html.cjs');
 
 const VIEW_PREFIX = '/v/';
 const TOKEN_TTL_SECONDS = 3600;
+// Links made close together are identical, so a list that did not change reads as unchanged.
+const EXPIRY_STEP_SECONDS = 600;
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const TOKEN_PATTERN = /^(\d{1,12})\.(\d{1,3})\.([A-Za-z0-9_-]{43})$/;
 const FONT_SOURCES = 'https://fonts.gstatic.com https://cdn.fontshare.com https://api.fontshare.com';
 const STYLE_SOURCES = 'https://fonts.googleapis.com https://api.fontshare.com';
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 // A per-process secret: restarting the server revokes every link it handed out.
 const createSigner = ({ secret = crypto.randomBytes(32), now = Date.now, ttlSeconds = TOKEN_TTL_SECONDS } = {}) => {
@@ -22,7 +24,9 @@ const createSigner = ({ secret = crypto.randomBytes(32), now = Date.now, ttlSeco
   return {
     // scope is the file itself or a folder above it; the link then also opens that folder's other files.
     href: (file, scope = file) => {
-      const exp = Math.floor(now() / 1000) + ttlSeconds;
+      // Rounded down: a link may last a little less than the limit, never more.
+      const step = Math.min(EXPIRY_STEP_SECONDS, Math.ceil(ttlSeconds / 6));
+      const exp = Math.floor((Math.floor(now() / 1000) + ttlSeconds) / step) * step;
       const depth = scope.split('/').length - 1;
       return `${VIEW_PREFIX}${exp}.${depth}.${mac(exp, scope)}${encodePath(file)}`;
     },
@@ -42,7 +46,7 @@ const createSigner = ({ secret = crypto.randomBytes(32), now = Date.now, ttlSeco
       if (Number(depth) < 1 || Number(depth) > segments.length) return { refusal: [403, 'This link is not valid.'] };
       const scope = `/${segments.slice(0, Number(depth)).join('/')}`;
       if (!crypto.timingSafeEqual(Buffer.from(mac(exp, scope)), Buffer.from(given))) return { refusal: [403, 'This link is not valid.'] };
-      if (Number(exp) * 1000 <= now()) return { refusal: [410, 'This link expired. Reload the dashboard or the Files page and open it again.'] };
+      if (Number(exp) * 1000 <= now()) return { refusal: [410, 'This link expired. Go back to the dashboard and open it again from there.'] };
       return { file: `/${segments.join('/')}`, scope };
     },
   };

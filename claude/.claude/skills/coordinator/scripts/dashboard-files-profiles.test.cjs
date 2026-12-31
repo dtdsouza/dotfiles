@@ -13,6 +13,7 @@ const { COOKIE, createDashboardServer } = require('./dashboard-server.cjs');
 const { loadFilePolicy, fileProfileOf, ROOTS_ENV } = require('./dashboard-files-policy.cjs');
 const { createArtifactIndex } = require('./dashboard-files-index.cjs');
 const { createSigner } = require('./dashboard-files-serve.cjs');
+const { filesScript } = require('./dashboard-files-ui.cjs');
 const { createProfileAttribution } = require('./dashboard-files-ui.cjs');
 
 const KEY = 'f'.repeat(43);
@@ -46,42 +47,42 @@ const buildWorld = ({ twismNote = '', personalNote = '', globalRoots = '' } = {}
   ];
   const policy = loadFilePolicy(globalRoots ? { [ROOTS_ENV]: globalRoots.replace(/HOME/g, home) } : {}, home, profiles);
   const index = createArtifactIndex(policy);
-  const owners = () => new Map(index.list().map((f) => [f.real, createProfileAttribution(profiles, policy)(f)]));
+  const owners = async () => new Map((await index.list()).map((f) => [f.real, createProfileAttribution(profiles, policy)(f)]));
   return { home, twismFile, personalFile, profiles, policy, index, owners, cleanup: () => fs.rmSync(home, { recursive: true, force: true }) };
 };
 
 describe('attribution stays inside the note profile roots', () => {
-  test('a Personal note naming a Twism report leaves it with its Twism task', () => {
+  test('a Personal note naming a Twism report leaves it with its Twism task', async () => {
     const world = buildWorld({ personalNote: 'see TWISM_FILE' });
     try {
-      assert.equal(world.owners().get(world.twismFile), 'twism-task');
+      assert.equal((await world.owners()).get(world.twismFile), 'twism-task');
     } finally {
       world.cleanup();
     }
   });
 
-  test('a Twism note naming a Personal artifact leaves it with its Personal task', () => {
+  test('a Twism note naming a Personal artifact leaves it with its Personal task', async () => {
     const world = buildWorld({ twismNote: 'report at PERSONAL_FILE' });
     try {
-      assert.equal(world.owners().get(world.personalFile), 'personal/codex-task');
+      assert.equal((await world.owners()).get(world.personalFile), 'personal/codex-task');
     } finally {
       world.cleanup();
     }
   });
 
-  test('with an explicit global root covering both, each file still belongs to one profile', () => {
+  test('with an explicit global root covering both, each file still belongs to one profile', async () => {
     const world = buildWorld({ twismNote: 'PERSONAL_FILE', personalNote: 'TWISM_FILE', globalRoots: 'HOME/workspace/**/.claude/tmp/**' });
     try {
       assert.equal(fileProfileOf(world.twismFile, world.policy), 'twism');
       assert.equal(fileProfileOf(world.personalFile, world.policy), 'personal');
-      assert.equal(world.owners().get(world.twismFile), 'twism-task');
-      assert.equal(world.owners().get(world.personalFile), 'personal/codex-task');
+      assert.equal((await world.owners()).get(world.twismFile), 'twism-task');
+      assert.equal((await world.owners()).get(world.personalFile), 'personal/codex-task');
     } finally {
       world.cleanup();
     }
   });
 
-  test('a profile without its own roots claims nothing', () => {
+  test('a profile without its own roots claims nothing', async () => {
     const world = buildWorld();
     try {
       const other = { name: 'other', label: 'Other', stateDir: path.join(world.home, 'other-state'), session: 'other', harness: 'codex' };
@@ -89,7 +90,7 @@ describe('attribution stays inside the note profile roots', () => {
       const profiles = [...world.profiles, other];
       const policy = loadFilePolicy({}, world.home, profiles);
       const attribute = createProfileAttribution(profiles, policy);
-      const twism = createArtifactIndex(policy).list().find((f) => f.real === world.twismFile);
+      const twism = (await createArtifactIndex(policy).list()).find((f) => f.real === world.twismFile);
       assert.equal(attribute(twism), 'twism-task');
     } finally {
       world.cleanup();
@@ -97,14 +98,23 @@ describe('attribution stays inside the note profile roots', () => {
   });
 });
 
+// What the Details drawer loads for each task.
+const taskDetails = async (server, keys) => {
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { Cookie: `${COOKIE}=${KEY}` };
+  const page = await (await fetch(`${base}/`, { headers })).text();
+  const token = page.match(/const CSRF = "([^"]+)"/)[1];
+  const read = async (key) => [key, await (await fetch(`${base}/api/task?id=${encodeURIComponent(key)}`, { headers: { ...headers, 'X-Dashboard-Token': token } })).json()];
+  return Object.fromEntries(await Promise.all(keys.map(read)));
+};
+
 describe('note links on the served page', () => {
   test('a card links only paths under its own profile roots', async () => {
     const world = buildWorld({ twismNote: 'mine TWISM_FILE, theirs PERSONAL_FILE', personalNote: 'mine PERSONAL_FILE, theirs TWISM_FILE' });
     const server = createDashboardServer({ stateDir: world.profiles[0].stateDir, profiles: world.profiles, key: KEY, files: { policy: world.policy, signer: createSigner(), index: world.index } });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
-      const page = await (await fetch(`http://127.0.0.1:${server.address().port}/`, { headers: { Cookie: `${COOKIE}=${KEY}` } })).text();
-      const items = JSON.parse(page.match(/const ITEMS = (\{.*\});\n/)[1].replace(/\\u003c/g, '<'));
+      const items = await taskDetails(server, ['twism-task', 'personal/codex-task']);
       const links = (key) => (items[key].notes[0][1].match(/class="flink"/g) || []).length;
       assert.equal(links('twism-task'), 1);
       assert.equal(links('personal/codex-task'), 1);
@@ -117,10 +127,9 @@ describe('note links on the served page', () => {
   });
 });
 
-// Runs the Files page script against a minimal DOM: the rows and chips it renders, and a storage
+// Runs the Files screen's script against a minimal DOM: the rows and chips it renders, and a storage
 // that can be missing, empty or throwing.
-const runFilesScript = (html, storage) => {
-  const script = html.match(/<script nonce="[^"]+">([\s\S]*?)<\/script>/)[1];
+const runFilesScript = (html, storage, profile = '') => {
   const element = (attrs) => {
     const listeners = {};
     const classes = new Set();
@@ -140,14 +149,16 @@ const runFilesScript = (html, storage) => {
   const kindChips = data('button', 'kindFilter').map(element);
   const profileChips = data('button', 'profileFilter').map(element);
   const search = element({});
-  const empty = element({});
-  const document = {
+  const view = {
     hidden: false,
-    addEventListener: () => {},
-    querySelector: (sel) => (sel === '.fbar input' ? search : sel === '.empty' ? empty : null),
+    querySelector: (sel) => (sel === '.fbar input' ? search : element({})),
     querySelectorAll: (sel) => (sel === '.frow' ? rows : sel === '[data-kind-filter]' ? kindChips : sel === '[data-profile-filter]' ? profileChips : []),
   };
-  new Function('document', 'localStorage', 'location', script)(document, storage, { reload: () => {} });
+  const document = { hidden: false, addEventListener: () => {}, querySelector: () => view };
+  const window = {};
+  const never = () => new Promise(() => {});
+  new Function('document', 'window', 'localStorage', 'fetch', 'CSRF', 'setInterval', 'setTimeout', filesScript)(document, window, storage, never, '', () => 0, () => 0);
+  window.renderFilesRoute({ view: 'files', profile });
   const shown = () => rows.filter((r) => !r.hidden).map((r) => r.dataset.profile);
   const chip = (name) => profileChips.find((c) => c.dataset.profileFilter === name);
   return { shown, chip };
@@ -161,7 +172,13 @@ const memoryStorage = (initial = {}) => {
 describe('Files page profile filter', () => {
   let world;
   let server;
-  const files = async (query = '') => fetch(`http://127.0.0.1:${server.address().port}/files${query}`, { headers: { Cookie: `${COOKIE}=${KEY}` } });
+  const get = (urlPath, headers = {}) => fetch(`http://127.0.0.1:${server.address().port}${urlPath}`, { redirect: 'manual', headers: { Cookie: `${COOKIE}=${KEY}`, ...headers } });
+  const address = (query) => get(`/files${query}`);
+  const files = async () => {
+    const page = await (await get('/')).text();
+    const list = await (await get('/api/files', { 'X-Dashboard-Token': page.match(/const CSRF = "([^"]+)"/)[1] })).json();
+    return page.match(/<section class="filesview"[^]*?<\/section>/)[0] + list.rows;
+  };
 
   test('starts a server over both profiles', async () => {
     world = buildWorld();
@@ -170,7 +187,7 @@ describe('Files page profile filter', () => {
   });
 
   test('offers All and one chip per profile, and badges each file with its profile', async () => {
-    const html = await (await files()).text();
+    const html = await files();
     const chips = [...html.matchAll(/data-profile-filter="([^"]+)"[^>]*>([^<]+)</g)].map((m) => `${m[1]}:${m[2]}`);
     assert.deepEqual(chips, ['all:All', 'twism:Twism', 'personal:Personal']);
     const rows = html.split('<div class="frow"').slice(1);
@@ -185,7 +202,7 @@ describe('Files page profile filter', () => {
   });
 
   test('defaults to All, even when storage throws', async () => {
-    const html = await (await files()).text();
+    const html = await files();
     const broken = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
     const page = runFilesScript(html, broken);
     assert.deepEqual(page.shown().sort(), ['personal', 'twism']);
@@ -194,7 +211,7 @@ describe('Files page profile filter', () => {
   });
 
   test('remembers the chosen profile per browser and ignores a stored unknown one', async () => {
-    const html = await (await files()).text();
+    const html = await files();
     const storage = memoryStorage();
     runFilesScript(html, storage).chip('twism').click();
     assert.deepEqual(runFilesScript(html, storage).shown(), ['twism']);
@@ -202,17 +219,16 @@ describe('Files page profile filter', () => {
   });
 
   test('a profile in the URL preselects its chip; an unknown one is refused', async () => {
-    const html = await (await files('?profile=personal')).text();
-    assert.deepEqual(runFilesScript(html, memoryStorage()).shown(), ['personal']);
+    assert.equal((await address('?profile=personal')).headers.get('location'), '/#files/personal');
+    assert.deepEqual(runFilesScript(await files(), memoryStorage(), 'personal').shown(), ['personal']);
     for (const bad of ['nope', '<script>', '']) {
-      const res = await files(`?profile=${encodeURIComponent(bad)}`);
+      const res = await address(`?profile=${encodeURIComponent(bad)}`);
       assert.equal(res.status, 400, bad);
     }
   });
 
   test('task drawers still list only their own task files', async () => {
-    const page = await (await fetch(`http://127.0.0.1:${server.address().port}/`, { headers: { Cookie: `${COOKIE}=${KEY}` } })).text();
-    const items = JSON.parse(page.match(/const ITEMS = (\{.*\});\n/)[1].replace(/\\u003c/g, '<'));
+    const items = await taskDetails(server, ['twism-task', 'personal/codex-task']);
     assert.deepEqual(items['twism-task'].files.map((f) => f.name), ['report.html']);
     assert.deepEqual(items['personal/codex-task'].files.map((f) => f.name), ['personal.html']);
   });

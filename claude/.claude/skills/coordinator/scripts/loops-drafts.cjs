@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { ActionError } = require('./dashboard-actions.cjs');
 const { PRIMARY_PROFILE } = require('./profiles.cjs');
+const { esc } = require('./dashboard-html.cjs');
 
 const DRAFT_ID = /^[A-Z0-9]{6,15}-\d{9,11}\.\d{6}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -19,7 +20,6 @@ const JIRA_ACTIONS = new Set(['none', 'create', 'comment']);
 const TICKET = /^TWISM-\d{1,7}$/;
 const SLACK_LINK = /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\/[A-Z0-9]+\/p\d+(\?[\w=&.-]*)?$/;
 
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const str = (v, max = SHORT_MAX) => (typeof v === 'string' ? v.slice(0, max) : '');
 
 const sanitize = (raw) => {
@@ -91,7 +91,7 @@ const draftCardHtml = (loopId, d, { served = false, profile = PRIMARY_PROFILE } 
   const jira = d.jira.action === 'create' ? 'new Jira bug' : d.jira.action === 'comment' ? `comment on ${d.jira.key}` : 'no Jira';
   const held = d.status === 'held' ? `<div class="warn">held: ${esc(d.heldReason || 'needs your approval')}</div>` : '';
   const hint = served ? '' : `<div class="line">answer it on the served dashboard</div>`;
-  return `<div class="card ask dfcard" data-id="${esc(draftCardId(loopId, d))}" data-profile="${esc(profile)}" data-draft="${esc(d.id)}" data-loop="${esc(loopId)}" data-updated="${Math.floor((Date.parse(d.createdAt) || Date.now()) / 1000)}">`
+  return `<div class="card ask dfcard" data-id="${esc(draftCardId(loopId, d))}" data-profile="${esc(profile)}" data-draft="${esc(d.id)}" data-loop="${esc(loopId)}" data-updated="${Math.floor((Date.parse(d.createdAt) || 0) / 1000)}">`
     + `<h4>${esc(d.title || 'Triage draft')}</h4>`
     + `<div class="row"><span class="tag">triage draft</span><span class="tag">${esc(d.channel.name || d.channel.id)}</span><span class="tag">${esc(KIND_LABEL[d.kind])}</span>${d.dryRun ? '<span class="tag">dry run</span>' : ''}</div>`
     + `<div class="goal">${esc(d.summary)}</div><div class="line">Slack reply as the app · ${esc(jira)}</div>${held}${hint}`

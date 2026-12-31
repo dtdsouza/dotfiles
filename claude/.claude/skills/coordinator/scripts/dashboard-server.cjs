@@ -6,17 +6,22 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
-const { DEFAULT_PORT, css, collectProfileItems, render, writePage } = require('./dashboard.cjs');
+const zlib = require('zlib');
+const { promisify } = require('util');
+const { DEFAULT_PORT, css, collectProfileItems, boardParts, changedParts, readNotes, readTaskRecords, render, withVersions, writePage } = require('./dashboard.cjs');
 const actions = require('./dashboard-actions.cjs');
 const { PRIMARY_PROFILE, loadProfiles, taskKey, parseTaskKey } = require('./profiles.cjs');
-const { sessionProfilesOf } = require('./task-tabs.cjs');
+const { readPanes, sessionProfilesOf } = require('./task-tabs.cjs');
+const { readGroups } = require('./groups.cjs');
+const { createSharedRead } = require('./shared-read.cjs');
 const { classifyRequest, loadTailnetConfig } = require('./dashboard-tailnet.cjs');
 const { loadFilePolicy } = require('./dashboard-files-policy.cjs');
 const { createArtifactIndex } = require('./dashboard-files-index.cjs');
 const { VIEW_PREFIX, createSigner, handleView } = require('./dashboard-files-serve.cjs');
-const { decorateItems, filesPageHtml } = require('./dashboard-files-ui.cjs');
+const { decorateTask, listFiles } = require('./dashboard-files-ui.cjs');
 const { DEFAULT_DECIDE, approveReview, readReviews, reviewStatus, reviewsFile, validTarget } = require('./dashboard-reviews.cjs');
 const { reviewDetail } = require('./dashboard-review-detail.cjs');
+const { claudeDirOf, findTranscript, readConversation } = require('./transcripts.cjs');
 const { loadLoops } = require('./loops-registry.cjs');
 const { createLoopsApi } = require('./loops-api.cjs');
 
@@ -27,6 +32,8 @@ const RATE_WINDOW_MS = 60000;
 const RATE_MAX_ACTIONS = 30;
 // An open peek panel polls every few seconds, so reads get their own, looser budget.
 const RATE_MAX_PEEKS = 240;
+const SHARE_PANES_MS = 1500;
+const SHARE_BOARD_MS = 2500;
 const COOKIE_MAX_AGE_SECONDS = 400 * 86400;
 const FONT_SOURCES = 'https://fonts.gstatic.com https://cdn.fontshare.com https://api.fontshare.com';
 const STYLE_SOURCES = 'https://fonts.googleapis.com https://api.fontshare.com';
@@ -84,6 +91,21 @@ const send = (res, status, body, headers = {}) => {
     ...headers,
   });
   res.end(isJson ? JSON.stringify(body) : body);
+};
+
+const gzip = promisify(zlib.gzip);
+const PACK_FROM_BYTES = 1024;
+
+// For the larger answers, refreshed on phones too. Secrets share the compressed page, so no request
+// may put its own text into one of these answers: the size would then help to guess them.
+const sendPacked = async (req, res, body, headers = {}) => {
+  const isJson = typeof body !== 'string';
+  const text = isJson ? JSON.stringify(body) : body;
+  const type = { 'Content-Type': isJson ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8', Vary: 'Accept-Encoding' };
+  if (text.length < PACK_FROM_BYTES || !/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return send(res, 200, body, { ...type, ...headers });
+  const packed = await gzip(text, { level: 5 });
+  res.writeHead(200, { ...SECURITY_HEADERS, ...type, 'Content-Encoding': 'gzip', 'Content-Length': packed.length, ...headers });
+  return res.end(packed);
 };
 
 const pageCsp = (nonce) =>
@@ -194,23 +216,45 @@ const auditTyped = (context, result) => {
   }
 };
 
+const REFUSED = {
+  origin: { status: 403, error: 'Cross-origin request refused.' },
+  site: { status: 403, error: 'Cross-site request refused.' },
+  type: { status: 415, error: 'JSON only.' },
+  cookie: { status: 401, error: 'Missing or wrong key cookie.' },
+  token: { status: 403, error: 'Missing or wrong dashboard token.', reload: true },
+};
+const sendRefusal = (res, { status, ...body }) => send(res, status, { ok: false, ...body });
+
+const isCrossSite = (req) => Boolean(req.headers['sec-fetch-site']) && req.headers['sec-fetch-site'] !== 'same-origin';
+const refuseSecrets = (req, { key, csrf }) => {
+  if (!safeEqual(readCookie(req.headers.cookie, COOKIE), key)) return REFUSED.cookie;
+  if (!safeEqual(req.headers['x-dashboard-token'], csrf)) return REFUSED.token;
+  return null;
+};
+
 // The order matters: every check that needs no secret runs first, so a cross-site or rebinding
 // request is turned away before it can probe the cookie or the CSRF token.
-const refuseAction = (req, { origins, key, csrf }) => {
-  if (!origins.has(req.headers.origin || '')) return [403, 'Cross-origin request refused.'];
-  const site = req.headers['sec-fetch-site'];
-  if (site && site !== 'same-origin') return [403, 'Cross-site request refused.'];
-  if (!/^application\/json(;|$)/i.test(req.headers['content-type'] || '')) return [415, 'JSON only.'];
-  if (!safeEqual(readCookie(req.headers.cookie, COOKIE), key)) return [401, 'Missing or wrong key cookie.'];
-  if (!safeEqual(req.headers['x-dashboard-token'], csrf)) return [403, 'Missing or wrong dashboard token.'];
-  return null;
+const refuseAction = (req, context) => {
+  if (!context.origins.has(req.headers.origin || '')) return REFUSED.origin;
+  if (isCrossSite(req)) return REFUSED.site;
+  if (!/^application\/json(;|$)/i.test(req.headers['content-type'] || '')) return REFUSED.type;
+  return refuseSecrets(req, context);
+};
+
+// Browsers send no Origin on a same-origin GET, so a read leans on Sec-Fetch-Site and the custom
+// token header (which no cross-site page can set without a preflight this server never answers).
+// An Origin that is present must still be ours: a sandboxed report's fetch sends `Origin: null`.
+const refuseRead = (req, context) => {
+  if (req.headers.origin !== undefined && !context.origins.has(req.headers.origin)) return REFUSED.origin;
+  if (isCrossSite(req)) return REFUSED.site;
+  return refuseSecrets(req, context);
 };
 
 const handleAction = async (req, res, context) => {
   const route = ROUTES[context.url.pathname];
   if (!route) return send(res, 404, { ok: false, error: 'Unknown action.' });
   const refusal = refuseAction(req, context);
-  if (refusal) return send(res, refusal[0], { ok: false, error: refusal[1], reload: refusal[0] === 403 && /token/.test(refusal[1]) });
+  if (refusal) return sendRefusal(res, refusal);
   let body;
   try {
     body = JSON.parse((await readBody(req)) || '{}');
@@ -227,119 +271,164 @@ const handleAction = async (req, res, context) => {
     return send(res, 200, { ok: true, message: typeof result === 'string' ? result : result.message });
   } catch (err) {
     if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
-    console.error(`[dashboard] ${context.url.pathname} failed:`, err.message);
+    // Never err.message: a failed command quotes its arguments, which can be what the user typed.
+    console.error(`[dashboard] ${context.url.pathname} failed (exit ${err.status ?? err.code ?? 'unknown'})`);
     return send(res, 500, { ok: false, error: 'The action failed; see the dashboard tab for details.' });
-  }
-};
-
-// Browsers send no Origin on a same-origin GET, so a read leans on Sec-Fetch-Site and the custom
-// token header (which no cross-site page can set without a preflight this server never answers).
-// An Origin that is present must still be ours: a sandboxed report's fetch sends `Origin: null`.
-const refuseRead = (req, { origins, key, csrf }) => {
-  if (req.headers.origin !== undefined && !origins.has(req.headers.origin)) return [403, 'Cross-origin request refused.'];
-  const site = req.headers['sec-fetch-site'];
-  if (site && site !== 'same-origin') return [403, 'Cross-site request refused.'];
-  if (!safeEqual(readCookie(req.headers.cookie, COOKIE), key)) return [401, 'Missing or wrong key cookie.'];
-  if (!safeEqual(req.headers['x-dashboard-token'], csrf)) return [403, 'Missing or wrong dashboard token.'];
-  return null;
-};
-
-const handlePeek = async (req, res, context, readPane) => {
-  const refusal = refuseRead(req, context);
-  if (refusal) return send(res, refusal[0], { ok: false, error: refusal[1], reload: refusal[0] === 403 && /token/.test(refusal[1]) });
-  if (!context.allowPeek()) return send(res, 429, { ok: false, error: 'Too many refreshes; wait a minute.' });
-  try {
-    const { lines, command } = await readPane();
-    return send(res, 200, { ok: true, lines, command, at: new Date().toISOString() });
-  } catch (err) {
-    if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
-    throw err;
-  }
-};
-
-// Not behind the peek limiter: the page polls this every couple of seconds after an approve, and it only reads two local files.
-const handleReviewStatus = (req, res, context) => {
-  const refusal = refuseRead(req, context);
-  if (refusal) return send(res, refusal[0], { ok: false, error: refusal[1], reload: refusal[0] === 403 && /token/.test(refusal[1]) });
-  const params = context.url.searchParams;
-  try {
-    return send(res, 200, { ok: true, ...reviewStatus({ ref: params.get('ref'), head_sha: params.get('head_sha') }, context.reviews) });
-  } catch (err) {
-    if (err instanceof actions.ActionError) return send(res, 400, { ok: false, error: err.message });
-    throw err;
-  }
-};
-
-// The review panel reads a dozen local files per open, so it shares the peek budget.
-const handleReviewDetail = (req, res, context) => {
-  const refusal = refuseRead(req, context);
-  if (refusal) return send(res, refusal[0], { ok: false, error: refusal[1], reload: refusal[0] === 403 && /token/.test(refusal[1]) });
-  if (!context.allowPeek()) return send(res, 429, { ok: false, error: 'Too many refreshes; wait a minute.' });
-  const params = context.url.searchParams;
-  const query = { ref: params.get('ref'), head_sha: params.get('head_sha') };
-  if (!validTarget(query)) return send(res, 400, { ok: false, error: 'Name a waiting review and its head sha.' });
-  try {
-    return send(res, 200, { ok: true, ...reviewDetail(query, context.reviews) });
-  } catch (err) {
-    if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
-    throw err;
-  }
-};
-
-const LOOP_READS = {
-  '/api/loops': (loops) => loops.listLoops().then((list) => ({ loops: list })),
-  '/api/loops/status': (loops, params) => loops.loopStatus(params.get('loop')),
-  '/api/loops/draft': (loops, params) => loops.loopDraft({ loop: params.get('loop'), id: params.get('id') }),
-};
-
-const handleLoopRead = async (req, res, context, read) => {
-  const refusal = refuseRead(req, context);
-  if (refusal) return send(res, refusal[0], { ok: false, error: refusal[1], reload: refusal[0] === 403 && /token/.test(refusal[1]) });
-  if (!context.allowPeek()) return send(res, 429, { ok: false, error: 'Too many refreshes; wait a minute.' });
-  try {
-    return send(res, 200, { ok: true, ...(await read(loopsOf(context), context.url.searchParams)) });
-  } catch (err) {
-    if (err instanceof actions.ActionError) return send(res, 409, { ok: false, error: err.message });
-    throw err;
+  } finally {
+    context.shared.forget();
   }
 };
 
 const keyCookie = (key, secure) => `${COOKIE}=${key}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${COOKIE_MAX_AGE_SECONDS}${secure ? '; Secure' : ''}`;
 
-// Opening the list mints view links, so it takes the cookie and refuses a navigation that another
-// site (or a sandboxed report, which counts as one) started.
 const loopLinksOf = (context) => (context.loops ? context.loops.loops.map((l) => ({ id: l.id, name: l.name, icon: l.icon })) : []);
 
-const handleFilesPage = (req, res, context) => {
-  const { files } = context;
-  if (!files) return send(res, 404, 'Not found');
+// Files is a screen of the dashboard page; its old address keeps working for bookmarks.
+const handleFilesAddress = (req, res, context) => {
+  if (!context.files) return send(res, 404, 'Not found');
   const site = req.headers['sec-fetch-site'];
   if (site && site !== 'same-origin' && site !== 'none') return send(res, 403, 'Cross-site request refused.');
   if (!safeEqual(readCookie(req.headers.cookie, COOKIE), context.key)) return send(res, 401, LOCKED_PAGE);
-  if (!context.allowPeek()) return send(res, 429, 'Too many refreshes; wait a minute.');
   const requested = context.url.searchParams.get('profile');
   if (requested !== null && requested !== 'all' && !context.profiles.some((p) => p.name === requested)) return send(res, 400, 'Unknown profile.');
-  const nonce = crypto.randomBytes(16).toString('base64');
-  const html = filesPageHtml({ stateDir: context.stateDir, profiles: context.profiles, ...files, nonce, baseCss: css, remote: context.via === 'tailnet', initialProfile: requested || '', loops: loopLinksOf(context) });
-  return send(res, 200, html, { 'Content-Security-Policy': pageCsp(nonce) });
+  return send(res, 303, '', { Location: requested ? `/#files/${requested}` : '/#files' });
+};
+
+// One line for the user about what is missing from the page, and why.
+const warningsOf = (profiles, records) =>
+  profiles.flatMap((p) => {
+    const { unreadable } = records.get(p.name);
+    const found = [...(unreadable ? [`${unreadable} task${unreadable === 1 ? '' : 's'} could not be read`] : []), ...readGroups(p.stateDir).warnings];
+    return found.map((text) => (profiles.length > 1 ? `${p.label}: ${text}` : text));
+  });
+
+const readModel = (context, panes) => {
+  const records = new Map(context.profiles.map((p) => [p.name, readTaskRecords(p.stateDir)]));
+  const tasks = new Map([...records].map(([name, record]) => [name, record.tasks]));
+  const keysOf = (pick) => new Set(context.profiles.flatMap((p) => [...pick(taskScope(context, p), panes, tasks.get(p.name).map((t) => t.meta))].map((id) => taskKey(p.name, id))));
+  const served = {
+    closable: keysOf(actions.closableTaskIds),
+    replyable: keysOf(actions.replyableTaskIds),
+    files: Boolean(context.files),
+    loops: loopLinksOf(context),
+  };
+  const items = collectProfileItems(context.profiles, panes, tasks).map((a) => ({ ...a, closable: served.closable.has(a.key), replyable: served.replyable.has(a.key) }));
+  const drafts = context.loops ? context.loops.allDrafts().map(({ loop, draft }) => ({ loop: loop.id, draft })) : [];
+  const options = { served, profiles: context.profiles, reviews: readReviews(context.reviews.file), drafts, warnings: warningsOf(context.profiles, records) };
+  return { items, options: { ...options, parts: withVersions(boardParts(items, options)) } };
+};
+
+const readBoard = (context) => {
+  const { options } = context.shared.model();
+  return { ...changedParts(options.parts, Object.fromEntries(context.url.searchParams)), ...(context.shared.isStale() ? { stale: true } : {}) };
+};
+
+// What readers may share for a moment. An action never looks here: it asks tmux again itself, and
+// everything shared is forgotten when it ends.
+const createSharedReads = (base, { panes: panesMs = SHARE_PANES_MS, board: boardMs = SHARE_BOARD_MS } = {}) => {
+  const panes = createSharedRead(readPanes, { ttlMs: panesMs });
+  const panesOrNone = () => {
+    try {
+      return panes.get();
+    } catch {
+      return [];
+    }
+  };
+  const readFreshModel = () => {
+    const found = panesOrNone();
+    if (panes.failing() && model.hasAnswer()) throw new Error('tmux did not answer');
+    return readModel(base, found);
+  };
+  const model = createSharedRead(readFreshModel, { ttlMs: boardMs });
+  return { panes: panesOrNone, model: model.get, isStale: model.failing, forget: () => { panes.clear(); model.clear(); } };
+};
+
+// The request names a task or a profile, never a file; what leaves here is only what toEntries() keeps.
+const readChat = (context) => {
+  const params = context.url.searchParams;
+  const coordinator = params.get('coordinator');
+  const task = coordinator === null ? taskOf(context, params.get('id')) : null;
+  const profile = task ? task.profile : profileOf(context, coordinator);
+  const { meta, pane } = task ? actions.chatTask(taskScope(context, profile), task.id, context.shared.panes()) : { meta: null, pane: actions.chatCoordinator(coordinatorScope(context, profile), context.shared.panes()) };
+  const state = { live: Boolean(pane), dialog: Boolean(pane && pane.dialog), busy: false, truncated: false, version: '', entries: [] };
+  const harness = pane && ['claude', 'codex'].includes(pane.command) ? pane.command : (meta && meta.harness) || profile.harness;
+  if (harness === 'codex') return { ...state, reason: 'This agent runs on Codex, so there is no chat view yet. Use Terminal.' };
+  const found = findTranscript({ claudeDir: claudeDirOf(profile), agentPid: pane && pane.agentPid, title: meta && meta.id, workdir: meta && meta.workdir });
+  if (!found) return { ...state, reason: 'No saved conversation was found for this agent.' };
+  const { entries, truncated, version } = readConversation(found.file);
+  const fresh = { ...state, busy: found.busy, truncated, version };
+  if (params.get('since') === version) return { live: fresh.live, dialog: fresh.dialog, busy: fresh.busy, version, unchanged: true };
+  return { ...fresh, entries };
+};
+
+// What only the Details drawer shows, for one task: every task's notes would double the page.
+const readTask = async (context) => {
+  const { profile, id } = taskOf(context, context.url.searchParams.get('id'));
+  const meta = actions.readLedger(profile.stateDir).find((m) => m.id === id);
+  if (!meta) throw new actions.ActionError(`Task ${id} is not in the ledger.`);
+  const notes = readNotes(profile.stateDir, id);
+  const plain = { notes, summary: notes.length ? notes[notes.length - 1][1] : '', files: [] };
+  const task = context.files ? await decorateTask(plain, { ...context.files, profiles: context.profiles, profile, meta }) : plain;
+  return { notes: task.notes, notesHtml: Boolean(task.notesHtml), summary: task.summary, summaryHtml: task.summaryHtml || '', files: task.files };
+};
+
+// The list carries signed view links, so it sits behind the same gate as the chats.
+const readFiles = (context) => {
+  if (!context.files) throw new actions.ActionError('The file viewer is off.');
+  return listFiles({ profiles: context.profiles, ...context.files });
+};
+
+const paneText = ({ lines, command }) => ({ lines, command, at: new Date().toISOString() });
+const readTaskPane = async (context) => {
+  const { profile, id } = taskOf(context, context.url.searchParams.get('id'));
+  return paneText(await actions.peekTask(taskScope(context, profile), id, context.shared.panes()));
+};
+const readCoordinatorPane = async (context) => {
+  const profile = profileOf(context, context.url.searchParams.get('profile'));
+  return paneText(await actions.peekCoordinator(coordinatorScope(context, profile), context.shared.panes()));
+};
+
+const reviewQuery = ({ url }) => ({ ref: url.searchParams.get('ref'), head_sha: url.searchParams.get('head_sha') });
+const readReviewDetail = (context) => {
+  const query = reviewQuery(context);
+  if (!validTarget(query)) throw Object.assign(new actions.ActionError('Name a waiting review and its head sha.'), { status: 400 });
+  return reviewDetail(query, context.reviews);
+};
+
+const loopRead = (read) => ({ read: (context) => read(loopsOf(context), context.url.searchParams) });
+
+// errorStatus answers an ActionError. limited: false leaves a read out of the shared budget.
+const READS = {
+  '/api/board': { read: readBoard },
+  '/api/chat': { read: readChat },
+  '/api/task': { read: readTask },
+  '/api/files': { read: readFiles },
+  '/api/peek': { read: readTaskPane },
+  '/api/coordinator/peek': { read: readCoordinatorPane },
+  '/api/loops': loopRead(async (loops) => ({ loops: await loops.listLoops() })),
+  '/api/loops/status': loopRead((loops, params) => loops.loopStatus(params.get('loop'))),
+  '/api/loops/draft': loopRead((loops, params) => loops.loopDraft({ loop: params.get('loop'), id: params.get('id') })),
+  '/api/reviews/detail': { read: readReviewDetail, packed: false },
+  // The page polls this every couple of seconds after an approval, and it only reads two local files.
+  '/api/reviews/status': { read: (context) => reviewStatus(reviewQuery(context), context.reviews), limited: false, errorStatus: 400, packed: false },
+};
+
+const guardedRead = async (req, res, context, { read, limited = true, errorStatus = 409, packed = true }) => {
+  const refusal = refuseRead(req, context);
+  if (refusal) return sendRefusal(res, refusal);
+  if (limited && !context.allowPeek()) return send(res, 429, { ok: false, error: 'Too many refreshes; wait a minute.' });
+  try {
+    const body = { ok: true, ...(await read(context)) };
+    return packed ? await sendPacked(req, res, body) : send(res, 200, body);
+  } catch (err) {
+    if (err instanceof actions.ActionError) return send(res, err.status || errorStatus, { ok: false, error: err.message });
+    throw err;
+  }
 };
 
 const handlePage = (req, res, context) => {
-  if (context.url.pathname === '/files') return handleFilesPage(req, res, context);
-  if (context.url.pathname === '/api/peek') {
-    return handlePeek(req, res, context, async () => {
-      const { profile, id } = taskOf(context, context.url.searchParams.get('id'));
-      return actions.peekTask(taskScope(context, profile), id);
-    });
-  }
-  if (LOOP_READS[context.url.pathname]) return handleLoopRead(req, res, context, LOOP_READS[context.url.pathname]);
-  if (context.url.pathname === '/api/reviews/status') return handleReviewStatus(req, res, context);
-  if (context.url.pathname === '/api/reviews/detail') return handleReviewDetail(req, res, context);
-  if (context.url.pathname === '/api/coordinator/peek') {
-    return handlePeek(req, res, context, async () =>
-      actions.peekCoordinator(coordinatorScope(context, profileOf(context, context.url.searchParams.get('profile')))),
-    );
-  }
+  if (context.url.pathname === '/files') return handleFilesAddress(req, res, context);
+  if (Object.hasOwn(READS, context.url.pathname)) return guardedRead(req, res, context, READS[context.url.pathname]);
   if (context.url.pathname !== '/') return send(res, 404, 'Not found');
   if (context.url.searchParams.has('key')) {
     if (!safeEqual(context.url.searchParams.get('key'), context.key)) return send(res, 401, LOCKED_PAGE);
@@ -347,25 +436,17 @@ const handlePage = (req, res, context) => {
   }
   if (!safeEqual(readCookie(req.headers.cookie, COOKIE), context.key)) return send(res, 401, LOCKED_PAGE);
   const nonce = crypto.randomBytes(16).toString('base64');
-  const panes = actions.listPanes();
-  const keysOf = (pick) => new Set(context.profiles.flatMap((p) => [...pick(taskScope(context, p), panes)].map((id) => taskKey(p.name, id))));
-  const served = {
-    csrf: context.csrf,
-    nonce,
-    closable: keysOf(actions.closableTaskIds),
-    replyable: keysOf(actions.replyableTaskIds),
-    remote: context.via === 'tailnet',
-    files: Boolean(context.files),
-  };
-  const allItems = collectProfileItems(context.profiles);
-  const items = context.profiles.flatMap((profile) => {
-    const own = allItems.filter((item) => item.profile === profile.name);
-    return context.files ? decorateItems(own, { stateDir: profile.stateDir, ...context.files, profile: profile.name }) : own;
-  });
-  const loops = loopLinksOf(context);
-  const drafts = context.loops ? context.loops.allDrafts().map(({ loop, draft }) => ({ loop: loop.id, draft })) : [];
-  const html = render(items, { served: { ...served, loops }, profiles: context.profiles, reviews: readReviews(context.reviews.file), drafts });
-  return send(res, 200, html, { 'Content-Security-Policy': pageCsp(nonce) });
+  const { items, options } = context.shared.model();
+  const html = render(items, { ...options, served: { ...options.served, remote: context.via === 'tailnet', csrf: context.csrf, nonce } });
+  return sendPacked(req, res, html, { 'Content-Security-Policy': pageCsp(nonce) });
+};
+
+const parseUrl = (target, port) => {
+  try {
+    return new URL(target, `http://${HOST}:${port}`);
+  } catch {
+    return null;
+  }
 };
 
 // files = { policy, signer, index } turns on the file viewer; null leaves it off.
@@ -374,39 +455,36 @@ const createFileViewer = (policy) => (policy ? { policy, signer: createSigner(),
 // tailnet = { host, logins } admits requests proxied by `tailscale serve`; null keeps it local-only.
 // reviews = { file, command }: the autoloop's pending.json and how to run its decide.py (tests pass a fake).
 // loops: createLoopsApi() over the manifests loaded at start; null hides the Loops area.
-const createDashboardServer = ({ stateDir, profiles = null, key, tailnet = null, auditFile = defaultAuditFile(), files = null, reviews = { file: reviewsFile(), command: ['python3', DEFAULT_DECIDE] }, loops = null }) => {
+const createDashboardServer = ({ stateDir, profiles = null, key, tailnet = null, auditFile = defaultAuditFile(), files = null, reviews = { file: reviewsFile(), command: ['python3', DEFAULT_DECIDE] }, loops = null, shareMs = {} }) => {
   const knownProfiles = profiles || [{ name: PRIMARY_PROFILE, label: 'Twism', stateDir, session: '', harness: 'claude' }];
   const csrf = crypto.randomBytes(32).toString('base64url');
   const allowAction = createRateLimiter(RATE_MAX_ACTIONS);
   const allowPeek = createRateLimiter(RATE_MAX_PEEKS);
-  const server = http.createServer((req, res) => {
+  const settings = { stateDir, profiles: knownProfiles, key, csrf, allowAction, allowPeek, auditFile, files, reviews, loops };
+  const base = { ...settings, shared: createSharedReads(settings, shareMs) };
+  const handleRequest = async (req, res) => {
     const port = server.address().port;
     const arrival = classifyRequest(req.headers, { port, tailnet });
     if (arrival.refusal) return send(res, arrival.refusal[0], { ok: false, error: arrival.refusal[1] });
-    const context = {
-      ...arrival,
-      stateDir,
-      profiles: knownProfiles,
-      key,
-      csrf,
-      allowAction,
-      allowPeek,
-      auditFile,
-      files,
-      reviews,
-      loops,
-      url: new URL(req.url, `http://${HOST}:${port}`),
-    };
-    if (files && context.url.pathname.startsWith(VIEW_PREFIX) && (req.method === 'GET' || req.method === 'HEAD')) {
+    const url = parseUrl(req.url, port);
+    if (!url) return send(res, 400, { ok: false, error: 'Invalid address.' });
+    if (files && url.pathname.startsWith(VIEW_PREFIX) && (req.method === 'GET' || req.method === 'HEAD')) {
       const self = arrival.via === 'tailnet' ? `https://${tailnet.host}` : `http://${String(req.headers.host).toLowerCase()}`;
-      return handleView(req, res, { url: context.url, policy: files.policy, signer: files.signer, self });
+      return handleView(req, res, { url, policy: files.policy, signer: files.signer, self });
     }
     const handler = req.method === 'GET' ? handlePage : req.method === 'POST' ? handleAction : null;
     if (!handler) return send(res, 405, { ok: false, error: 'Method not allowed.' }, { Allow: 'GET, POST' });
-    Promise.resolve(handler(req, res, context)).catch((err) => {
+    return handler(req, res, { ...base, ...arrival, url });
+  };
+  // Every request goes through this one catch: an error that escapes it ends the whole dashboard.
+  const server = http.createServer(async (req, res) => {
+    try {
+      await handleRequest(req, res);
+    } catch (err) {
       console.error('[dashboard] request failed:', err.message);
-      if (!res.headersSent) send(res, 500, { ok: false, error: 'Internal error.' });
-    });
+      if (res.headersSent) res.destroy();
+      else send(res, 500, { ok: false, error: 'Internal error.' });
+    }
   });
   return server;
 };

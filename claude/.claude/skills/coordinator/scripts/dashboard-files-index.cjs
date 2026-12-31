@@ -14,64 +14,84 @@ const INDEX_TTL_MS = 30000;
 const LISTED_KINDS = new Set(['html', 'video', 'pdf']);
 const LISTED_EXTENSIONS = /\.(html?|mp4|webm|pdf)$/i;
 
-const readDirs = (dir) => {
-  try {
-    return fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
+// Each folder is read once per scan, although most roots share the same folders above them.
+const createFolderReader = () => {
+  const read = new Map();
+  return (dir) => {
+    if (!read.has(dir)) read.set(dir, fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []));
+    return read.get(dir);
+  };
 };
-
-const childDirs = (dir) => readDirs(dir).filter((d) => d.isDirectory());
 
 // Walks the folders a root pattern can match without following symlinks; every hit is re-checked
 // through resolveViewable, so the walk only has to be complete, not strict.
-const walkRoot = (root, found) => {
-  const collect = (dir, depth) => {
-    for (const entry of readDirs(dir)) {
+const walkRoot = async (root, found, readFolder) => {
+  const childDirs = async (dir) => (await readFolder(dir)).filter((d) => d.isDirectory());
+  const collect = async (dir, depth) => {
+    for (const entry of await readFolder(dir)) {
       if (found.size >= MAX_FILES || isDeniedName(entry.name)) continue;
       const full = path.join(dir, entry.name);
-      if (entry.isDirectory() && depth < MAX_TRAILING_DEPTH) collect(full, depth + 1);
+      if (entry.isDirectory() && depth < MAX_TRAILING_DEPTH) await collect(full, depth + 1);
       else if (entry.isFile() && LISTED_EXTENSIONS.test(entry.name)) found.add(full);
     }
   };
-  const visit = (dir, index, depth) => {
+  const visitEach = async (dir, matches, index, depth) => {
+    for (const child of await childDirs(dir)) if (matches(child.name)) await visit(path.join(dir, child.name), index, depth);
+  };
+  const visit = async (dir, index, depth) => {
     if (found.size >= MAX_FILES || index >= root.segments.length) return;
     const segment = root.segments[index];
     if (segment === '**' && index === root.segments.length - 1) return collect(dir, 0);
     if (segment === '**') {
-      visit(dir, index + 1, depth);
-      if (depth < MAX_MIDDLE_DEPTH) childDirs(dir).filter((d) => !isDeniedName(d.name)).forEach((d) => visit(path.join(dir, d.name), index, depth + 1));
+      await visit(dir, index + 1, depth);
+      if (depth < MAX_MIDDLE_DEPTH) await visitEach(dir, (name) => !isDeniedName(name), index, depth + 1);
       return;
     }
-    if (isGlob(segment)) {
-      const re = segmentRegex(segment);
-      childDirs(dir).filter((d) => !isDeniedName(d.name) && re.test(d.name)).forEach((d) => visit(path.join(dir, d.name), index + 1, depth));
-      return;
-    }
-    const next = path.join(dir, segment);
-    if (childDirs(dir).some((d) => d.name === segment)) visit(next, index + 1, depth);
+    if (!isGlob(segment)) return visitEach(dir, (name) => name === segment, index + 1, depth);
+    const re = segmentRegex(segment);
+    return visitEach(dir, (name) => !isDeniedName(name) && re.test(name), index + 1, depth);
   };
-  visit(root.base, 0, 0);
+  await visit(root.base, 0, 0);
 };
 
-const scanArtifacts = (policy) => {
+const CHECKS_PER_TURN = 50;
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+const scanArtifacts = async (policy) => {
   const found = new Set();
-  policy.roots.forEach((root) => walkRoot(root, found));
+  const readFolder = createFolderReader();
+  for (const root of policy.roots) await walkRoot(root, found, readFolder);
   const byReal = new Map();
-  for (const file of found) {
+  for (const [i, file] of [...found].entries()) {
+    if (i % CHECKS_PER_TURN === 0) await nextTurn();
     const viewable = resolveViewable(file, policy);
     if (!viewable.refusal && LISTED_KINDS.has(viewable.kind)) byReal.set(viewable.real, viewable);
   }
   return [...byReal.values()].sort((a, b) => b.mtimeMs - a.mtimeMs);
 };
 
+// list() waits only for the very first scan. Later it answers with what it has and, when that is
+// old, scans again behind the answer. attribution() keeps who owns each file for as long as a list.
 const createArtifactIndex = (policy, { ttlMs = INDEX_TTL_MS, now = Date.now } = {}) => {
-  let cache = { at: -Infinity, files: [] };
+  let known = null;
+  let scanning = null;
+  let owners = null;
+  const scan = () => {
+    scanning ||= scanArtifacts(policy)
+      .then((files) => { known = { at: now(), files }; })
+      .finally(() => { scanning = null; });
+    return scanning;
+  };
   return {
-    list: () => {
-      if (now() - cache.at > ttlMs) cache = { at: now(), files: scanArtifacts(policy) };
-      return cache.files;
+    list: async () => {
+      if (!known) await scan();
+      else if (now() - known.at > ttlMs) scan().catch((err) => console.error('[dashboard] looking for files failed:', err.code || err.name));
+      return known.files;
+    },
+    idle: async () => { await scanning; },
+    attribution: (build) => {
+      if (!owners || now() - owners.at > ttlMs) owners = { at: now(), of: build() };
+      return owners.of;
     },
   };
 };
@@ -82,10 +102,18 @@ const PATH_CHARS = "[^\\s`\"'<>()\\[\\]|]+";
 const NOTE_PATH_PATTERN = new RegExp(`file://(/${PATH_CHARS})|(?<![\\w.~/-])(~?/${PATH_CHARS})|(?<![\\w.-])(\\.claude/${PATH_CHARS})`, 'g');
 const TRAILING_PUNCTUATION = /[.,;:!?]+$/;
 
+const MAX_BRACE_NAMES = 50;
+const BRACE_LIST = /\{([^{}/]*,[^{}/]*)\}/;
+// Every list multiplies the names, so one short note could name millions; past the limit it links nothing.
 const expandNoteBraces = (text) => {
-  const group = text.match(/\{([^{}/]*,[^{}/]*)\}/);
-  if (!group) return [text];
-  return group[1].split(',').flatMap((alt) => expandNoteBraces(text.slice(0, group.index) + alt + text.slice(group.index + group[0].length)));
+  let names = [text];
+  while (names.length <= MAX_BRACE_NAMES && BRACE_LIST.test(names[0])) {
+    names = names.flatMap((name) => {
+      const group = name.match(BRACE_LIST);
+      return group ? group[1].split(',').map((alt) => name.slice(0, group.index) + alt + name.slice(group.index + group[0].length)) : [name];
+    });
+  }
+  return names.length <= MAX_BRACE_NAMES ? names : [];
 };
 
 const findNoteRefs = (text) =>
@@ -97,7 +125,7 @@ const findNoteRefs = (text) =>
       decoded = m[1] ? decodeURIComponent(written) : written;
     } catch {}
     return { start: m.index, end: m.index + raw.length, raw, candidates: expandNoteBraces(decoded) };
-  });
+  }).filter((ref) => ref.candidates.length);
 
 const candidatePaths = (candidate, bases, home) => {
   if (candidate.startsWith('~/')) return [path.join(home, candidate.slice(2))];

@@ -113,6 +113,8 @@ after(() => {
   try {
     tmux('kill-server');
   } catch {}
+  // A report left pending keeps a retry process alive until its ledger is gone.
+  fs.rmSync(env.root, { recursive: true, force: true, maxRetries: 3 });
 });
 
 describe('spawn guards', () => {
@@ -184,6 +186,36 @@ describe('spawn --ticket', () => {
   });
 });
 
+describe('spawn --group and --epic', () => {
+  const spawnTwism = (id, extra) => agentctl(['spawn', '--name', id, '--brief', env.brief, '--coordinator', 'c', '--cwd', env.twismRoot, '--session', 'twism', ...extra]);
+  const metaFile = (id) => path.join(env.twismState, 'tasks', id, 'meta.json');
+
+  test('records a known group and the upper-cased epic', () => {
+    assert.equal(agentctl(['group', 'new', 'shop', '--label', 'Shop']).status, 0);
+    const r = spawnTwism('group-probe', ['--group', 'shop', '--epic', 'twism-100']);
+    assert.equal(r.status, 0, r.stderr);
+    const meta = JSON.parse(fs.readFileSync(metaFile('group-probe'), 'utf8'));
+    assert.deepEqual([meta.group, meta.epic], ['shop', 'TWISM-100']);
+  });
+
+  test('records a subgroup: any Jira key, or a named one', () => {
+    assert.equal(spawnTwism('sub-probe', ['--group', 'shop', '--subgroup', 'twism-7']).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(metaFile('sub-probe'), 'utf8')).subgroup, 'TWISM-7');
+    const r = spawnTwism('bad-sub', ['--subgroup', 'nope']);
+    assert.notEqual(r.status, 0);
+    assert.ok(!fs.existsSync(metaFile('bad-sub')));
+  });
+
+  test('an unknown group or a malformed epic is refused before anything is created', () => {
+    for (const extra of [['--group', 'nope'], ['--epic', 'TWISM-1;rm']]) {
+      const r = spawnTwism('bad-group', extra);
+      assert.notEqual(r.status, 0);
+      assert.match(r.stderr, /group|--epic/);
+      assert.ok(!fs.existsSync(metaFile('bad-group')));
+    }
+  });
+});
+
 describe('personal spawn', () => {
   test('starts a Codex worker in the personal session with Twism secrets scrubbed', async () => {
     const r = agentctl(['--profile', 'personal', 'spawn', '--name', 'sandbox-probe', '--effort', 'max', '--brief', env.brief, '--coordinator', 'c', '--cwd', path.join(env.personalWork, 'sandbox')]);
@@ -242,18 +274,15 @@ describe('coordinators', () => {
     assert.match(args, new RegExp(`^-C\\n${env.personalWork}\\n`));
   });
 
-  test('report notes the ledger and types into the profile coordinator', async () => {
+  test('report records the ledger separately from a durable pending receipt for an unverified composer', async () => {
     const r = agentctl(['--profile', 'personal', 'report', 'sandbox-probe', 'done', 'PR #7 open'], { AGENTCTL_PROFILE: 'personal' });
     assert.equal(r.status, 0, r.stderr);
     assert.match(readOr(path.join(env.personalState, 'tasks', 'sandbox-probe', 'notes.md')), /\[done\] PR #7 open/);
-    const typedFile = () =>
-      fs
-        .readdirSync(env.out)
-        .filter((f) => f.startsWith('codex-') && f.endsWith('.typed'))
-        .map((f) => readOr(path.join(env.out, f)))
-        .find((t) => t.includes('PR #7 open'));
-    assert.ok(await waitFor(typedFile), 'the coordinator never received the report');
-    assert.match(typedFile(), /^\[via agentctl\] \[sandbox-probe\] done: PR #7 open$/m);
+    const receipt=JSON.parse(r.stdout.trim().split('\n').at(-1));
+    assert.equal(receipt.status,'pending');
+    assert.equal(JSON.parse(fs.readFileSync(receipt.receipt)).text,'[via agentctl] [sandbox-probe] done: PR #7 open');
+    const typed = fs.readdirSync(env.out).filter(f=>f.endsWith('.typed')).map(f=>readOr(path.join(env.out,f))).join('');
+    assert.ok(!typed.includes('PR #7 open'),'unverified fake composer must receive no input');
   });
 
   test('report from a sandbox that cannot reach tmux writes nothing and says to rerun it on its own', () => {

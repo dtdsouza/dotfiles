@@ -176,8 +176,8 @@ describe('path policy', () => {
 });
 
 describe('discovery', () => {
-  test('lists reports, videos and PDFs newest first and skips everything denied', () => {
-    const listed = createArtifactIndex(env.policy).list().map((f) => f.real);
+  test('lists reports, videos and PDFs newest first and skips everything denied', async () => {
+    const listed = (await createArtifactIndex(env.policy).list()).map((f) => f.real);
     assert.ok(listed.includes(env.files.report) && listed.includes(env.files.video) && listed.includes(env.files.plan));
     assert.equal(listed[listed.length - 1], env.files.other, 'the oldest file comes last');
     for (const denied of [env.files.gitConfig, env.files.nodeModule, env.files.tokenNamed, env.files.outside, env.files.repoSource, env.files.worktreeSource, env.files.picture]) {
@@ -205,6 +205,18 @@ describe('signed view links', () => {
     assert.equal(signer.verify(link.replace(token, flipped)).refusal[0], 403);
     assert.equal(createSigner({ now: () => clock.now }).verify(link).refusal[0], 403, 'another server secret');
     clock.now += 61000;
+    assert.equal(signer.verify(link).refusal[0], 410);
+  });
+
+  test('a link made a little later is the same link, and never lasts more than an hour', () => {
+    const clock = { now: 1_800_000_060_000 };
+    const signer = createSigner({ now: () => clock.now });
+    const link = signer.href('/a/b.html');
+    clock.now += 5 * 60000;
+    assert.equal(signer.href('/a/b.html'), link);
+    clock.now += 44 * 60000;
+    assert.equal(signer.verify(link).refusal, undefined, 'lasts at least 50 minutes');
+    clock.now += 11 * 60000 + 1000;
     assert.equal(signer.verify(link).refusal[0], 410);
   });
 
@@ -368,35 +380,47 @@ describe('a sandboxed report cannot drive the dashboard', () => {
     assert.equal(res.status, 403);
   });
 
-  test('refuses the Files page to a navigation the report started', async () => {
-    const res = await request({ urlPath: '/files', headers: withCookie({ 'Sec-Fetch-Site': 'cross-site' }) });
-    assert.equal(res.status, 403);
+  test('refuses the Files list to a report, with or without a token', async () => {
+    assert.equal((await request({ urlPath: '/api/files', headers: fromSandbox() })).status, 403);
+    assert.equal((await request({ urlPath: '/files', headers: withCookie({ 'Sec-Fetch-Site': 'cross-site' }) })).status, 403);
   });
 });
 
 describe('Files page and drawer', () => {
-  test('refuses the Files page without the key cookie', async () => {
-    const res = await request({ urlPath: '/files' });
-    assert.equal(res.status, 401);
+  const readFiles = (headers = {}) => request({ urlPath: '/api/files', headers: withCookie({ 'X-Dashboard-Token': env.csrf, ...headers }) });
+
+  test('refuses the Files list without the key cookie or the page token', async () => {
+    assert.equal((await readFiles({ Cookie: '' })).status, 401);
+    const res = await readFiles({ 'X-Dashboard-Token': 'x' });
+    assert.equal(res.status, 403);
     assert.doesNotMatch(res.body, /\/v\//);
   });
 
-  test('lists the files newest first with the task inferred, under a nonce CSP', async () => {
-    const res = await request({ urlPath: '/files', headers: withCookie({ 'Sec-Fetch-Site': 'same-origin' }) });
+  test('lists the files newest first with the task inferred', async () => {
+    const res = await readFiles({ 'Sec-Fetch-Site': 'same-origin' });
     assert.equal(res.status, 200);
-    assert.match(res.headers['content-security-policy'], /script-src 'nonce-/);
-    assert.match(res.headers['content-security-policy'], /frame-ancestors 'none'/);
-    const names = [...res.body.matchAll(/class="flink" href="[^"]+"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    const { rows, count } = JSON.parse(res.body);
+    const names = [...rows.matchAll(/class="flink" href="[^"]+"[^>]*>([^<]+)</g)].map((m) => m[1]);
     assert.ok(names.includes('report.html') && names.includes('clip.mp4') && names.includes('plan.html'), names.join());
     assert.equal(names[names.length - 1], 'other.html');
-    assert.match(res.body, /href="\/#task-a">task-a</);
-    assert.match(res.body, /href="\/#wt1">wt1</);
-    assert.match(res.body, /target="_blank" rel="noopener noreferrer"/);
-    assert.match(res.body, /clip\.mp4\?play/);
+    assert.equal(count, names.length);
+    assert.match(rows, /href="#chat\/task-a">task-a</);
+    assert.match(rows, /href="#chat\/wt1">wt1</);
+    assert.match(rows, /target="_blank" rel="noopener noreferrer"/);
+    assert.match(rows, /clip\.mp4\?play/);
   });
 
-  test("puts each task's files in its drawer data and links the paths in its notes", () => {
-    const items = JSON.parse(env.page.body.match(/const ITEMS = (\{.*\});\n/)[1].replace(/\\u003c/g, '<'));
+  test('the old address opens the Files screen of the one page, and still needs the cookie', async () => {
+    const res = await request({ urlPath: '/files', headers: withCookie() });
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.location, '/#files');
+    assert.equal((await request({ urlPath: '/files' })).status, 401);
+  });
+
+  const readTask = (id, headers = {}) => request({ urlPath: `/api/task?id=${encodeURIComponent(id)}`, headers: withCookie({ 'X-Dashboard-Token': env.csrf, ...headers }) });
+
+  test("gives each task's drawer its files and links the paths in its notes", async () => {
+    const items = { 'task-a': JSON.parse((await readTask('task-a')).body), wt1: JSON.parse((await readTask('wt1')).body) };
     const files = items['task-a'].files.map((f) => f.name);
     assert.ok(files.includes('report.html') && files.includes('notes.md') && files.includes('other.html'), files.join());
     assert.ok(items['wt1'].files.some((f) => f.name === 'plan.html'));
@@ -407,33 +431,37 @@ describe('Files page and drawer', () => {
     assert.equal(items['task-a'].notesHtml, true);
   });
 
-  test('links Files from the rail and the phone tab bar on the served page', () => {
-    assert.match(env.page.body, /<nav class="rail"[^]*<a class="ri" href="\/files"/);
-    assert.match(env.page.body, /<nav class="tabbar"[^]*<a href="\/files">/);
+  test('the drawer read is gated like the chats, and names only tasks in the ledger', async () => {
+    assert.equal((await request({ urlPath: '/api/task?id=task-a', headers: { 'X-Dashboard-Token': env.csrf } })).status, 401);
+    assert.equal((await readTask('task-a', { 'X-Dashboard-Token': 'x' })).status, 403);
+    assert.equal((await readTask('task-a', { Origin: 'null' })).status, 403);
+    assert.equal((await readTask('task-a', { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+    for (const id of ['nope', '..', '../x', 'nope/task-a', '']) assert.equal((await readTask(id)).status, 409, id);
+    assert.equal((await readTask('task-a')).headers['cache-control'], 'no-store');
   });
 
-  test('the Files page has the rail and the phone tab bar with Files active and the other pages linked absolutely', async () => {
-    const res = await request({ urlPath: '/files', headers: withCookie() });
-    assert.match(res.body, /<nav class="rail"/);
-    assert.match(res.body, /<a class="ri on" href="\/files"/);
-    assert.match(res.body, /<a class="ri" href="\/" data-nav="agents"/);
-    assert.match(res.body, /<nav class="tabbar"[^]*<a class="on" href="\/files">/);
-    assert.match(res.body, /<a href="\/" data-nav="agents">/);
-    assert.doesNotMatch(res.body, /href="#/);
-    assert.match(res.body, /data-rail-toggle/);
+  test('the page itself carries no file links or notes, only the ways to ask for them', () => {
+    assert.doesNotMatch(env.page.body, /"\/v\//);
+    assert.doesNotMatch(env.page.body.match(/const ITEMS = .*/)[0], /"notes"|"files"/);
   });
 
-  test('ships inline scripts that parse', async () => {
-    const res = await request({ urlPath: '/files', headers: withCookie() });
-    for (const body of [env.page.body, res.body]) {
-      const scripts = [...body.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-      for (const script of scripts) assert.doesNotThrow(() => new Function(script));
-    }
+  test('Files is a screen of the same page, so no tab loads another document', () => {
+    assert.match(env.page.body, /<nav class="side"[^]*<a class="ri" href="#files" data-nav="files"/);
+    assert.match(env.page.body, /<nav class="tabbar"[^]*<a href="#files" data-nav="files">/);
+    assert.match(env.page.body, /<section class="filesview" hidden>[^]*<div class="flist">/);
+    const tabs = [...env.page.body.matchAll(/<a [^>]*href="([^"]*)"[^>]*data-nav="/g)].map((m) => m[1]);
+    assert.ok(tabs.length >= 6);
+    for (const href of tabs) assert.match(href, /^#/);
+  });
+
+  test('ships inline scripts that parse', () => {
+    const scripts = [...env.page.body.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    for (const script of scripts) assert.doesNotThrow(() => new Function(script));
   });
 });
 
 describe('profile artifact roots', () => {
-  test('discovers central, repo and worktree Personal artifacts but excludes repo source', () => {
+  test('discovers central, repo and worktree Personal artifacts but excludes repo source', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agentctl-personal-roots-'));
     try {
       const github = path.join(home, 'workspace', 'github');
@@ -443,7 +471,7 @@ describe('profile artifact roots', () => {
       const source = write(path.join(github, 'repo', 'src', 'index.html'), 'source');
       const profile = { fileRoots: '~/workspace/github/**/.claude/tmp/**:~/workspace/github/**/.claude/worktrees/*/{.claude/tmp,docs,openspec}/**' };
       const policy = loadFilePolicy({}, home, [profile]);
-      const files = createArtifactIndex(policy).list().map((f) => f.real);
+      const files = (await createArtifactIndex(policy).list()).map((f) => f.real);
       for (const file of [central, repo, worktree]) assert.ok(files.includes(file), file);
       assert.equal(resolveViewable(source, policy).refusal[0], 403);
     } finally {
@@ -479,16 +507,17 @@ describe('Personal files on the shared dashboard', () => {
     const get = (pathname, authenticated = true) => fetch(`http://127.0.0.1:${server.address().port}${pathname}`, { headers: authenticated ? withCookie() : {} });
     try {
       const page = await (await get('/')).text();
-      const items = JSON.parse(page.match(/const ITEMS = (\{.*\});\n/)[1].replace(/\\u003c/g, '<'));
-      const personalItem = items['personal/task-a'];
+      const token = page.match(/const CSRF = "([^"]+)"/)[1];
+      const details = async (key) => (await fetch(`http://127.0.0.1:${server.address().port}/api/task?id=${encodeURIComponent(key)}`, { headers: { ...withCookie(), 'X-Dashboard-Token': token } })).json();
+      const personalItem = await details('personal/task-a');
       assert.equal(personalItem.files.length, 1);
       assert.equal(personalItem.files[0].name, 'sample.html');
       assert.match(personalItem.notes[0][1], /class="flink"/);
-      const primaryItem = items['task-a'];
+      const primaryItem = await details('task-a');
       assert.deepEqual(primaryItem.files.map((f) => f.name), ['primary.html']);
-      const listing = await (await get('/files')).text();
+      const listing = (await (await fetch(`http://127.0.0.1:${server.address().port}/api/files`, { headers: { ...withCookie(), 'X-Dashboard-Token': token } })).json()).rows;
       const personalRow = listing.match(/<div class="frow"[^]*?sample\.html[^]*?<\/div><\/div>/)[0];
-      assert.match(personalRow, /href="\/#personal%2Ftask-a"/);
+      assert.match(personalRow, /href="#chat\/personal%2Ftask-a"/);
       const content = await get(personalItem.files[0].href, false);
       assert.equal(content.status, 200);
       assert.equal(await content.text(), '<title>Personal sample</title>');

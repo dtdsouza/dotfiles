@@ -71,12 +71,23 @@ const promptIsReady = (lines, harness = 'claude') => {
   return hasInputBox && !hasDialog;
 };
 
+const hasDialog = (lines) => lines.filter((l) => l.trim()).slice(-PROMPT_SCAN_LINES).some((l) => /[❯›]\s*\d+\.|Do you want to|Press enter to continue|Would you like to/.test(l));
+
+// A failed child process quotes its whole command line, typed text included, in its message.
+const sendKeys = (args) => {
+  try {
+    tmuxStrict(['send-keys', ...args]);
+  } catch (err) {
+    throw Object.assign(new Error('tmux did not take the keys'), { status: err.status });
+  }
+};
+
 // A trailing `;` in a tmux argument is a command separator, so those go as hex key codes.
 const typeLiteral = (paneId, text) => {
   const trailing = text.length - text.replace(/;+$/, '').length;
   const head = text.slice(0, text.length - trailing);
-  if (head) tmuxStrict(['send-keys', '-t', paneId, '-l', '--', head]);
-  if (trailing) tmuxStrict(['send-keys', '-t', paneId, '-H', ...Array(trailing).fill('3b')]);
+  if (head) sendKeys(['-t', paneId, '-l', '--', head]);
+  if (trailing) sendKeys(['-t', paneId, '-H', ...Array(trailing).fill('3b')]);
 };
 
 const typeIntoAgent = async (pane, text, label, prefix = MESSAGE_PREFIX) => {
@@ -89,7 +100,7 @@ const typeIntoAgent = async (pane, text, label, prefix = MESSAGE_PREFIX) => {
   }
   typeLiteral(pane.id, message);
   await sleep(ENTER_DELAY_MS);
-  tmuxStrict(['send-keys', '-t', pane.id, 'Enter']);
+  sendKeys(['-t', pane.id, 'Enter']);
 };
 
 // Returns the sanitized text (without the prefix) so the caller can audit exactly what was typed.
@@ -151,9 +162,9 @@ const findTaskPane = (meta, panes, guarded, scope) => {
   return { pane };
 };
 
-const resolveTaskPane = (scope, id) => {
+// Only a read may pass a pane list it already has; an action always looks again.
+const resolveTaskPane = (scope, id, panes = listPanes()) => {
   validTaskId(id);
-  const panes = listPanes();
   const { pane, refusal } = findTaskPane(readLedger(scope.stateDir).find((m) => m.id === id), panes, protectedWindowIds(panes), scope);
   if (refusal) throw new ActionError(`Task ${id} ${refusal}.`);
   return pane;
@@ -176,9 +187,22 @@ const capturePeek = (pane) => {
   return { lines: kept.slice(-PEEK_LINES), command: pane.command };
 };
 
-const peekTask = async (scope, id) => capturePeek(resolveTaskPane(scope, id));
+// What the chat needs to know about a pane: which agent process it runs and whether a dialog hides its prompt.
+const paneState = (pane) => ({ agentPid: pane.agentPid, command: pane.command, dialog: HARNESS_COMMANDS.includes(pane.command) && hasDialog(capturePane(pane.id)) });
 
-const peekCoordinator = async (scope = {}) => capturePeek(resolveCoordinator(listPanes(), scope));
+const chatCoordinator = (scope = {}, panes = listPanes()) => paneState(resolveCoordinator(panes, scope));
+
+const chatTask = (scope, id, panes = listPanes()) => {
+  validTaskId(id);
+  const meta = readLedger(scope.stateDir).find((m) => m.id === id);
+  if (!meta) throw new ActionError(`Task ${id} is not in the ledger.`);
+  const { pane } = ownTab(meta, panes, scope);
+  return { meta, pane: pane ? paneState(pane) : null };
+};
+
+const peekTask = async (scope, id, panes) => capturePeek(resolveTaskPane(scope, id, panes));
+
+const peekCoordinator = async (scope = {}, panes = listPanes()) => capturePeek(resolveCoordinator(panes, scope));
 
 const replyToTask = async (scope, id, text) => {
   const clean = sanitizeMessage(text);
@@ -186,14 +210,14 @@ const replyToTask = async (scope, id, text) => {
   return { message: `Sent to ${id}.`, task: id, text: clean };
 };
 
-const replyableTaskIds = (scope, panes = listPanes()) => {
+const replyableTaskIds = (scope, panes = listPanes(), metas = readLedger(scope.stateDir)) => {
   const guarded = protectedWindowIds(panes);
-  return new Set(readLedger(scope.stateDir).filter((m) => m.id && findTaskPane(m, panes, guarded, scope).pane).map((m) => m.id));
+  return new Set(metas.filter((m) => m.id && findTaskPane(m, panes, guarded, scope).pane).map((m) => m.id));
 };
 
-const closableTaskIds = (scope, panes = listPanes()) => {
+const closableTaskIds = (scope, panes = listPanes(), metas = readLedger(scope.stateDir)) => {
   const guarded = protectedWindowIds(panes);
-  return new Set(readLedger(scope.stateDir).filter((m) => m.id && closeTarget(m, panes, guarded, scope).pane).map((m) => m.id));
+  return new Set(metas.filter((m) => m.id && closeTarget(m, panes, guarded, scope).pane).map((m) => m.id));
 };
 
 // The match is redone right before the kill, from a fresh pane list.
@@ -234,6 +258,8 @@ module.exports = {
   sendToCoordinator,
   peekTask,
   peekCoordinator,
+  chatCoordinator,
+  chatTask,
   replyToTask,
   replyableTaskIds,
   focusCoordinator,

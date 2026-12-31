@@ -101,18 +101,11 @@ describe('My Jira board link', () => {
   ];
   const BOARD = /<a class="btn quiet" href="https:\/\/twism\.atlassian\.net\/jira\/software\/c\/projects\/TWISM\/boards\/228" target="_blank" rel="noopener noreferrer">My Jira board<\/a>/;
 
-  test('sits in the Twism coordinator console only, and is not desktop-only', () => {
-    const html = render([], { served: SERVED, profiles: PROFILES });
-    const lane = (name) => html.match(new RegExp(`<section class="lane" data-profile="${name}">[\\s\\S]*?</section>`))[0];
-    assert.match(lane('twism'), BOARD);
-    assert.doesNotMatch(lane('personal'), /My Jira board/);
-  });
-
-  test('the single-profile header has it too', () => {
-    assert.match(render([], { served: SERVED }), BOARD);
-  });
-
-  test('the phone feed carries it next to the coordinator buttons', () => {
-    assert.match(render([], { served: SERVED, profiles: PROFILES }), /const JIRA_BOARD = "https:\/\/twism\.atlassian\.net\/jira\/software\/c\/projects\/TWISM\/boards\/228"/);
+  test('sits once in the top bar of the board, with one profile or several', () => {
+    for (const options of [{ served: SERVED }, { served: SERVED, profiles: PROFILES }]) {
+      const html = render([], options);
+      assert.match(html.match(/<div class="topbar">[\s\S]*?↻ Refresh/)[0], BOARD);
+      assert.equal(html.split('My Jira board').length, 2);
+    }
   });
 });

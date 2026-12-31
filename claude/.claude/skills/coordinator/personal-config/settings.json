@@ -1,0 +1,27 @@
+{
+  "claudeMdExcludes": ["__HOME__/.claude/CLAUDE.md", "__HOME__/.claude/rules/**"],
+  "promptSuggestionEnabled": false,
+  "theme": "dark",
+  "tui": "fullscreen",
+  "permissions": {
+    "allow": [
+      "Bash(bash __AGENTCTL__ --profile personal ls *)",
+      "Bash(bash __AGENTCTL__ --profile personal ls)",
+      "Bash(bash __AGENTCTL__ --profile personal brief)",
+      "Bash(bash __AGENTCTL__ --profile personal note *)",
+      "Bash(bash __AGENTCTL__ --profile personal done *)",
+      "Bash(bash __AGENTCTL__ --profile personal rename *)",
+      "Bash(bash __AGENTCTL__ --profile personal report *)",
+      "Bash(bash __AGENTCTL__ --profile personal send *)",
+      "Bash(bash __AGENTCTL__ --profile personal tell *)",
+      "Bash(bash __AGENTCTL__ --profile personal delivery *)",
+      "Bash(bash __AGENTCTL__ --profile personal spawn *)"
+    ]
+  },
+  "statusLine": { "type": "command", "command": "__HOME__/.claude/scripts/statusline.sh" },
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command", "command": "__BELL__", "async": true }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "__BELL__", "async": true }] }],
+    "PreToolUse": [{ "matcher": "AskUserQuestion", "hooks": [{ "type": "command", "command": "__BELL__", "async": true }] }]
+  }
+}

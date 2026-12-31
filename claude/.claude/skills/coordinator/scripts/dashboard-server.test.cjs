@@ -146,7 +146,7 @@ describe('page access', () => {
     assert.match(headers['content-security-policy'], /frame-ancestors 'none'/);
     assert.equal(headers['x-frame-options'], 'DENY');
     assert.deepEqual([...body.matchAll(/data-close="([^"]+)"/g)].map((m) => m[1]).sort(), ['done-task', 'second-done']);
-    assert.match(body, /Message coordinator/);
+    assert.match(body, /href="#coordinator\/twism"/);
   });
 
   test('refuses a wrong Host even with a valid cookie (DNS rebinding)', async () => {

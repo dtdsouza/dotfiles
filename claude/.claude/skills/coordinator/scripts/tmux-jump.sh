@@ -13,6 +13,9 @@ if [[ ${1:-} == tmuxjump://refresh ]]; then
 elif [[ ${1:-} =~ ^tmuxjump://resume/([A-Za-z0-9._-]+)$ ]]; then
   terminal bash "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/agentctl.sh" resume "${BASH_REMATCH[1]}"
   exit 0
+elif [[ ${1:-} =~ ^tmuxjump://resume/([a-z0-9][a-z0-9-]{0,31})/([A-Za-z0-9._-]+)$ ]]; then
+  terminal bash "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/agentctl.sh" --profile "${BASH_REMATCH[1]}" resume "${BASH_REMATCH[2]}"
+  exit 0
 elif [[ ${1:-} =~ ^tmuxjump://([A-Za-z0-9_-]+)/(@[0-9]+)$ ]]; then
   session="${BASH_REMATCH[1]}"
   window="${BASH_REMATCH[2]}"

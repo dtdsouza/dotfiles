@@ -6,9 +6,9 @@
 // and an untagged pane only counts when its ids, session and start time all fit the ledger entry.
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
 const { tmux, tmuxStrict } = require('./tmux.cjs');
 const { PRIMARY_PROFILE, loadProfiles } = require('./profiles.cjs');
+const { agentOn, foregroundAgents, readProcesses } = require('./agents.cjs');
 
 const ROLE_OPTION = '@agentctl-role';
 const PROFILE_OPTION = '@agentctl-profile';
@@ -24,54 +24,75 @@ const readLedger = (stateDir) => {
   if (!fs.existsSync(tasksDir)) return [];
   return fs.readdirSync(tasksDir).flatMap((id) => {
     try {
-      return [JSON.parse(fs.readFileSync(path.join(tasksDir, id, 'meta.json'), 'utf8'))];
+      const meta = JSON.parse(fs.readFileSync(path.join(tasksDir, id, 'meta.json'), 'utf8'));
+      return meta && typeof meta === 'object' ? [meta] : [];
     } catch {
       return [];
     }
   });
 };
 
-const paneStartTimes = (pids) => {
-  if (!pids.length) return new Map();
-  try {
-    const now = Math.floor(Date.now() / 1000);
-    return new Map(
-      execFileSync('ps', ['-o', 'pid=,etimes=', '-p', pids.join(',')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-        .split('\n')
-        .map((l) => l.trim().split(/\s+/))
-        .filter(([pid, elapsed]) => pid && /^\d+$/.test(elapsed))
-        .map(([pid, elapsed]) => [pid, now - Number(elapsed)]),
-    );
-  } catch {
-    return new Map();
-  }
-};
-
 // tmux replaces control characters such as \x1f with '_' in -F output, hence the printable '|' separator (name last).
-const listPanes = () => {
-  const panes = tmux([
-    'list-panes',
-    '-a',
-    '-F',
-    `#{pane_id}|#{window_id}|#{session_name}|#{pane_pid}|#{pane_current_command}|#{${ROLE_OPTION}}|#{${PROFILE_OPTION}}|#{${TASK_OPTION}}|#{window_activity}|#{window_name}`,
-  ])
+const LIST_ARGS = [
+  'list-panes',
+  '-a',
+  '-F',
+  `#{pane_id}|#{window_id}|#{session_name}|#{pane_pid}|#{pane_current_command}|#{${ROLE_OPTION}}|#{${PROFILE_OPTION}}|#{${TASK_OPTION}}|#{window_activity}|#{pane_tty}|#{window_name}`,
+];
+
+const parsePanes = (output, processes) => {
+  const now = Math.floor(Date.now() / 1000);
+  const started = new Map(processes.map((p) => [p.pid, now - p.elapsedSeconds]));
+  const agents = foregroundAgents(processes);
+  return output
     .split('\n')
     .filter(Boolean)
     .map((l) => l.split('|'))
-    .map(([id, windowId, session, pid, command, role, profile, task, activity, ...name]) => ({
-      id,
-      windowId,
-      session,
-      pid,
-      command,
-      role,
-      profile,
-      task,
-      activity: Number(activity),
-      windowName: name.join('|'),
-    }));
-  const started = paneStartTimes([...new Set(panes.map((p) => p.pid).filter(Boolean))]);
-  return panes.map((p) => ({ ...p, startedAt: started.get(p.pid) }));
+    .map(([id, windowId, session, pid, command, role, profile, task, activity, tty, ...name]) => {
+      const agent = agentOn(agents, tty);
+      return {
+        id,
+        windowId,
+        session,
+        pid,
+        command: agent?.comm || command,
+        role,
+        profile,
+        task,
+        activity: Number(activity),
+        windowName: name.join('|'),
+        agentPid: agent?.pid,
+        startedAt: started.get(pid),
+      };
+    });
+};
+
+// Without process details a pane keeps the command tmux reports, and no untagged tab is recognised.
+const processesOrNone = () => {
+  try {
+    return readProcesses();
+  } catch {
+    return [];
+  }
+};
+
+// For actions: when tmux does not answer there is no pane, so every check refuses.
+const listPanes = () => {
+  const output = tmux(LIST_ARGS);
+  return output ? parsePanes(output, processesOrNone()) : [];
+};
+
+const NO_SERVER = /no server running|error connecting to|no sessions/;
+// For page reads: throws when tmux or ps fails, so the caller can tell that from every tab being closed.
+const readPanes = () => {
+  let output;
+  try {
+    output = tmuxStrict(LIST_ARGS);
+  } catch (err) {
+    if (NO_SERVER.test(String(err.stderr))) return [];
+    throw err;
+  }
+  return parsePanes(output, readProcesses());
 };
 
 const sessionProfilesOf = (profiles) => new Map(profiles.filter((p) => p.session).map((p) => [p.session, p.name]));
@@ -171,6 +192,7 @@ module.exports = {
   ADOPT_HINT,
   readLedger,
   listPanes,
+  readPanes,
   sessionProfilesOf,
   paneProfile,
   startedNear,
