@@ -242,18 +242,15 @@ describe('coordinators', () => {
     assert.match(args, new RegExp(`^-C\\n${env.personalWork}\\n`));
   });
 
-  test('report notes the ledger and types into the profile coordinator', async () => {
+  test('report records the ledger separately from a durable pending receipt for an unverified composer', async () => {
     const r = agentctl(['--profile', 'personal', 'report', 'sandbox-probe', 'done', 'PR #7 open'], { AGENTCTL_PROFILE: 'personal' });
     assert.equal(r.status, 0, r.stderr);
     assert.match(readOr(path.join(env.personalState, 'tasks', 'sandbox-probe', 'notes.md')), /\[done\] PR #7 open/);
-    const typedFile = () =>
-      fs
-        .readdirSync(env.out)
-        .filter((f) => f.startsWith('codex-') && f.endsWith('.typed'))
-        .map((f) => readOr(path.join(env.out, f)))
-        .find((t) => t.includes('PR #7 open'));
-    assert.ok(await waitFor(typedFile), 'the coordinator never received the report');
-    assert.match(typedFile(), /^\[via agentctl\] \[sandbox-probe\] done: PR #7 open$/m);
+    const receipt=JSON.parse(r.stdout.trim().split('\n').at(-1));
+    assert.equal(receipt.status,'pending');
+    assert.equal(JSON.parse(fs.readFileSync(receipt.receipt)).text,'[via agentctl] [sandbox-probe] done: PR #7 open');
+    const typed = fs.readdirSync(env.out).filter(f=>f.endsWith('.typed')).map(f=>readOr(path.join(env.out,f))).join('');
+    assert.ok(!typed.includes('PR #7 open'),'unverified fake composer must receive no input');
   });
 
   test('report from a sandbox that cannot reach tmux writes nothing and says to rerun it on its own', () => {

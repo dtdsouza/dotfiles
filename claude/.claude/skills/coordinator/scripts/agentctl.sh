@@ -86,6 +86,9 @@ Usage:
   agentctl.sh done <id> ["<summary>"]       archive the task (drops out of brief and ls)
   agentctl.sh report <id> done|blocked|question|progress "<text>"
                                             a worker's report: noted in the ledger and typed into its coordinator
+  agentctl.sh send <coordinator|task-id> <text>|--file <path> [--id <key>]
+                                            Personal Codex: submit/queue or durably hold for safe retry
+  agentctl.sh delivery status|retry          Personal outbox receipts or restart safe retries
   agentctl.sh brief                         standing instructions + active tasks with recent notes
   agentctl.sh dashboard [--watch]           regenerate the status page once; --watch loops every 5 min
   agentctl.sh dashboard --serve             serve the page with actions on 127.0.0.1 (and keep the file fresh)
@@ -207,6 +210,8 @@ caller_session() {
 
 # Fire-and-forget: the page is a convenience and must never fail or slow the calling command.
 refresh_dashboard() {
+  # Personal transport must never read the primary profile's ledger; the running dashboard refreshes itself.
+  [[ $PROFILE != personal ]] || return 0
   (node "$(dirname "$SCRIPT_PATH")/dashboard.cjs" "$PRIMARY_STATE_DIR" "$DASHBOARD_FILE" </dev/null >/dev/null 2>&1 &) || true
 }
 
@@ -550,7 +555,9 @@ cmd_report() {
   text="$*"
   # Inside Codex's sandbox a chained command can reach neither tmux nor the ledger; refuse before
   # writing anything so the rerun doesn't note it twice.
-  tmux list-sessions >/dev/null 2>&1 ||
+  local tmux_check=(list-sessions)
+  if [[ $PROFILE == personal ]]; then tmux_check=(has-session -t "=$PROFILE_SESSION"); fi
+  tmux "${tmux_check[@]}" >/dev/null 2>&1 ||
     die "can't reach tmux (sandboxed?); run this report again as a command on its own: $(self_command) report $id $kind \"$text\""
   printf -- '- %s [%s] %s\n' "$(stamp)" "$kind" "$text" >>"$task_dir/notes.md"
   refresh_dashboard
@@ -561,6 +568,10 @@ cmd_report() {
 # in the background and never fails the worker's command.
 deliver_report() {
   local sender message="$1"
+  if [[ $PROFILE == personal && $HARNESS == codex ]]; then
+    node "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" send "$STATE_DIR" "$PROFILE_SESSION" coordinator "$message"
+    return
+  fi
   sender="$(dirname "$SCRIPT_PATH")/coordinator-send.cjs"
   if node "$sender" "$PRIMARY_STATE_DIR" "$PROFILE" "$message"; then
     echo "reported to the $PROFILE coordinator"
@@ -937,6 +948,20 @@ main() {
     note) cmd_note "$@" ;;
     done) cmd_done "$@" ;;
     report) cmd_report "$@" ;;
+    send)
+      [[ $PROFILE == personal && $HARNESS == codex ]] || die "send currently supports Personal Codex only"
+      (($# >= 2)) || die 'usage: send <coordinator|task-id> <text>|--file <path> [--id <key>]'
+      node "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" send "$STATE_DIR" "$PROFILE_SESSION" "$@" ;;
+    delivery)
+      [[ $PROFILE == personal && $HARNESS == codex ]] || die "delivery currently supports Personal Codex only"
+      case "${1:-}" in
+        status) node "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" status "$STATE_DIR" "$PROFILE_SESSION" ;;
+        resolve)
+          (($# == 4)) || die 'usage: delivery resolve <target> <id> submitted|discarded'
+          node "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" resolve "$STATE_DIR" "$PROFILE_SESSION" "$2" "$3" "$4" ;;
+        retry) node -e 'require(process.argv[1]).schedule(process.argv[2],process.argv[3])' "$(dirname "$SCRIPT_PATH")/delivery-cli.cjs" "$STATE_DIR" "$PROFILE_SESSION" ;;
+        *) die 'usage: delivery status|retry|resolve' ;;
+      esac ;;
     brief) cmd_brief "$@" ;;
     dashboard) cmd_dashboard "$@" ;;
     resume) cmd_resume "$@" ;;
