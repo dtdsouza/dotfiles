@@ -176,8 +176,8 @@ describe('path policy', () => {
 });
 
 describe('discovery', () => {
-  test('lists reports, videos and PDFs newest first and skips everything denied', () => {
-    const listed = createArtifactIndex(env.policy).list().map((f) => f.real);
+  test('lists reports, videos and PDFs newest first and skips everything denied', async () => {
+    const listed = (await createArtifactIndex(env.policy).list()).map((f) => f.real);
     assert.ok(listed.includes(env.files.report) && listed.includes(env.files.video) && listed.includes(env.files.plan));
     assert.equal(listed[listed.length - 1], env.files.other, 'the oldest file comes last');
     for (const denied of [env.files.gitConfig, env.files.nodeModule, env.files.tokenNamed, env.files.outside, env.files.repoSource, env.files.worktreeSource, env.files.picture]) {
@@ -461,7 +461,7 @@ describe('Files page and drawer', () => {
 });
 
 describe('profile artifact roots', () => {
-  test('discovers central, repo and worktree Personal artifacts but excludes repo source', () => {
+  test('discovers central, repo and worktree Personal artifacts but excludes repo source', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agentctl-personal-roots-'));
     try {
       const github = path.join(home, 'workspace', 'github');
@@ -471,7 +471,7 @@ describe('profile artifact roots', () => {
       const source = write(path.join(github, 'repo', 'src', 'index.html'), 'source');
       const profile = { fileRoots: '~/workspace/github/**/.claude/tmp/**:~/workspace/github/**/.claude/worktrees/*/{.claude/tmp,docs,openspec}/**' };
       const policy = loadFilePolicy({}, home, [profile]);
-      const files = createArtifactIndex(policy).list().map((f) => f.real);
+      const files = (await createArtifactIndex(policy).list()).map((f) => f.real);
       for (const file of [central, repo, worktree]) assert.ok(files.includes(file), file);
       assert.equal(resolveViewable(source, policy).refusal[0], 403);
     } finally {

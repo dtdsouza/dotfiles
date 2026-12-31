@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { faviconLink } = require('./favicon.cjs');
-const { tmux } = require('./tmux.cjs');
+const { captureAll } = require('./pane-captures.cjs');
 const { ADOPT_HINT, listPanes, matchTaskTabs, sessionProfilesOf } = require('./task-tabs.cjs');
 const ui = require('./dashboard-actions-ui.cjs');
 const { filesCss, filesScript, filesViewHtml } = require('./dashboard-files-ui.cjs');
@@ -49,7 +49,8 @@ const readText = (file) => {
   }
 };
 
-const readTasks = (tasksDir) => {
+const readTasks = (stateDir) => {
+  const tasksDir = path.join(stateDir, 'tasks');
   if (!fs.existsSync(tasksDir)) return [];
   return fs.readdirSync(tasksDir).flatMap((id) => {
     const dir = path.join(tasksDir, id);
@@ -82,18 +83,18 @@ const parseNotes = (text) =>
     return [...rest.reverse(), [last[0], `${last[1]}\n${line}`]];
   }, []);
 
-const captureSnapshot = (pane) =>
-  tmux(['capture-pane', '-p', '-t', pane])
+const snapshotOf = (text) =>
+  text
     .split('\n')
     .map((l) => l.replace(/\s+$/, '').slice(0, SNAPSHOT_LINE_WIDTH))
     .filter((l) => l && !/^[─━\s]+$/.test(l))
     .slice(-SNAPSHOT_LINES);
 
-const buildItem = ({ meta, phase, notes, goal }, tab, group) => {
+const buildItem = ({ meta, phase, notes, goal }, tab, group, text = '') => {
   const suffix = tab && tab.windowName.match(/-(review|blocked|done)$/);
   const tabClosed = !tab;
   const status = tabClosed ? 'done' : suffix ? SUFFIX_STATUS[suffix[1]] : 'working';
-  const snapshot = tab ? captureSnapshot(tab.id) : [];
+  const snapshot = tab ? snapshotOf(text) : [];
   const ctx = snapshot.map((l) => l.match(/ctx:(\d+)%/)).filter(Boolean).pop();
   const lastNote = notes.length ? notes[notes.length - 1][1] : '';
   const flags = [
@@ -139,21 +140,22 @@ const buildItem = ({ meta, phase, notes, goal }, tab, group) => {
 
 const isRecent = (iso) => Date.now() - Date.parse(iso) < ARCHIVE_WINDOW_DAYS * 86400 * 1000;
 
-// scope = { profile, sessionProfiles, panes }: a task only shows a tab its profile's pane owns.
-const collectItems = (stateDir, { profile = PRIMARY_PROFILE, profileLabel = '', sessionProfiles = new Map(), panes = listPanes() } = {}) => {
-  const tasks = readTasks(path.join(stateDir, 'tasks'));
+// scope = { profile, sessionProfiles, panes, tasks }: a task only shows a tab its profile's pane owns.
+const collectItems = (stateDir, { profile = PRIMARY_PROFILE, profileLabel = '', sessionProfiles = new Map(), panes = listPanes(), tasks = readTasks(stateDir) } = {}) => {
   const { groups, epics, subgroups } = readGroups(stateDir);
   const tabs = matchTaskTabs(tasks.map((t) => t.meta), panes, { profile, sessionProfiles });
+  const texts = captureAll([...tabs.values()].map((tab) => tab.id));
   return tasks
     .filter((t) => t.meta.id && (!t.meta.archivedAt || tabs.has(t.meta.id) || isRecent(t.meta.archivedAt)))
-    .map((t) => ({ ...buildItem(t, tabs.get(t.meta.id), resolveGroup(t.meta, { groups, epics, subgroups, profile, profileLabel })), tickets: ticketsOf(t.meta, profile) }))
+    .map((t) => ({ ...buildItem(t, tabs.get(t.meta.id), resolveGroup(t.meta, { groups, epics, subgroups, profile, profileLabel }), texts.get(tabs.get(t.meta.id)?.id)), tickets: ticketsOf(t.meta, profile) }))
     .sort(byRecency);
 };
 
-const collectProfileItems = (profiles, panes = listPanes()) => {
+// tasks: Map<profile name, readTasks()> when the caller has read the ledgers already.
+const collectProfileItems = (profiles, panes = listPanes(), tasks = new Map()) => {
   const sessionProfiles = sessionProfilesOf(profiles);
   return profiles.flatMap((p) =>
-    collectItems(p.stateDir, { profile: p.name, profileLabel: p.label, sessionProfiles, panes }).map((a) => ({ ...a, profile: p.name, key: taskKey(p.name, a.id) })),
+    collectItems(p.stateDir, { profile: p.name, profileLabel: p.label, sessionProfiles, panes, tasks: tasks.get(p.name) }).map((a) => ({ ...a, profile: p.name, key: taskKey(p.name, a.id) })),
   );
 };
 
@@ -568,9 +570,10 @@ const boardParts = (items, { served, profiles = [], reviews = [], drafts = [] })
 };
 const partVersions = ({ sidebar, board, items, keys }) =>
   Object.fromEntries(Object.entries({ sidebar, board, items: { items, keys } }).map(([name, part]) => [name, crypto.createHash('sha256').update(JSON.stringify(part)).digest('base64url')]));
+const withVersions = (parts) => ({ ...parts, versions: partVersions(parts) });
 // Only the parts whose version differs from the one the page has.
 const changedParts = (parts, known) => {
-  const versions = partVersions(parts);
+  const { versions } = parts;
   const changed = (name) => known[name] !== versions[name];
   return {
     versions, times: parts.times,
@@ -600,7 +603,7 @@ const render = (items, options = {}) => {
   const loops = (served && served.loops) || [];
   const drafts = served ? options.drafts || [] : [];
   const filesButton = served && served.files && !shell ? '<a class="btn quiet" href="/files">Files</a>' : '';
-  const parts = shell ? boardParts(items, { ...options, drafts }) : null;
+  const parts = shell ? options.parts || withVersions(boardParts(items, { ...options, drafts })) : null;
   const board = parts ? parts.board : laned ? lanesHtml(items, profiles, null, options.reviews || []) : boardHtml(items, null, '', options.reviews || []);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -616,7 +619,7 @@ ${shell ? `<div class="shell">${sidebarHtml({ list: parts.sidebar, navHtml: side
 ${spriteDefsHtml(shell ? Object.keys(SPRITES) : items.map((a) => spriteKind({ status: a.status, live: a.win !== '-' })))}
 ${shell ? `<div class="boardbody">${board}</div></div><section class="loopview" hidden></section>${served.files ? filesViewHtml(profiles) : ''}</div></div>${tabBarHtml({ loops, files: Boolean(served.files) })}` : board}
 <div class="scrim"></div><aside class="drawer"></aside>${served ? '<div class="toast" role="status" aria-live="polite"></div>' : ''}
-<script${nonce}>${PAGE_LIB}${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? `const VERSIONS = ${JSON.stringify(partVersions(parts))};` + ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
+<script${nonce}>${PAGE_LIB}${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? `const VERSIONS = ${JSON.stringify(parts.versions)};` + ui.actionsClientScript(served.csrf, served.replyable) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
 };
 
 const writePage = (stateDir, out, options = {}) => {
@@ -632,7 +635,7 @@ const writePage = (stateDir, out, options = {}) => {
   }
 };
 
-module.exports = { DEFAULT_PORT, css, parseGoal, readNotes, buildItem, collectItems, collectProfileItems, boardParts, partVersions, changedParts, render, writePage };
+module.exports = { DEFAULT_PORT, css, parseGoal, readNotes, readTasks, buildItem, collectItems, collectProfileItems, boardParts, partVersions, withVersions, changedParts, render, writePage };
 
 if (require.main === module) {
   const [stateDir, out] = process.argv.slice(2);

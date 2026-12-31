@@ -7,7 +7,7 @@ const { readLedger } = require('./dashboard-actions.cjs');
 const { findNoteRefs, resolveCandidate, collectMentions, createAttribution } = require('./dashboard-files-index.cjs');
 const { viewHref } = require('./dashboard-files-serve.cjs');
 const { fileProfileOf, scopePolicy } = require('./dashboard-files-policy.cjs');
-const { PRIMARY_PROFILE, taskKey } = require('./profiles.cjs');
+const { taskKey } = require('./profiles.cjs');
 
 const FILES_PAGE_LIMIT = 300;
 const DRAWER_FILES_LIMIT = 20;
@@ -63,13 +63,13 @@ const profileAttribution = (stateDir, metas, policy, profile) => {
   const scoped = scopePolicy(policy, profile);
   const mentions = collectMentions(stateDir, metas, scoped);
   const attribute = createAttribution(metas, mentions.owner);
-  return { ...mentions, scoped, attribute: (file) => (fileProfileOf(file.real, policy) === profile ? attribute(file) : '') };
+  return (file) => (fileProfileOf(file.real, policy) === profile ? attribute(file) : '');
 };
 
 // Returns the owning task key; a file belongs to at most one profile, so profiles never compete.
 const createProfileAttribution = (profiles, policy) => {
   const byProfile = new Map(
-    profiles.map((p) => [p.name, profileAttribution(p.stateDir, readLedger(p.stateDir).filter((m) => m.id), policy, p.name).attribute]),
+    profiles.map((p) => [p.name, profileAttribution(p.stateDir, readLedger(p.stateDir).filter((m) => m.id), policy, p.name)]),
   );
   return (file) => {
     const profile = fileProfileOf(file.real, policy);
@@ -78,30 +78,25 @@ const createProfileAttribution = (profiles, policy) => {
   };
 };
 
-// Adds `files` (newest first) and HTML notes to the given tasks.
-// profile names whose notes these are (default: the primary); their links stay inside its roots.
-const decorateItems = (items, { stateDir, policy, index, signer, profile = PRIMARY_PROFILE }) => {
-  const metas = readLedger(stateDir).filter((m) => m.id);
-  const byId = new Map(metas.map((m) => [m.id, m]));
-  const { byTask, scoped, attribute } = profileAttribution(stateDir, metas, policy, profile);
-  const indexed = new Map();
-  index.list().forEach((f) => {
-    const id = attribute(f);
-    if (id) indexed.set(id, [...(indexed.get(id) || []), f]);
-  });
-  return items.map((item) => {
-    const meta = byId.get(item.id) || {};
-    const context = { bases: [meta.workdir, meta.repo], policy: scoped, signer };
-    const unique = new Map([...(byTask.get(item.id) || []), ...(indexed.get(item.id) || [])].map((f) => [f.real, f]));
-    const files = [...unique.values()].sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, DRAWER_FILES_LIMIT).map((f) => fileRow(signer, f));
-    return {
-      ...item,
-      files,
-      notes: item.notes.map(([at, text]) => [at, linkifyText(text, context)]),
-      notesHtml: true,
-      summaryHtml: item.summary ? linkifyText(item.summary, context) : '',
-    };
-  });
+const ownerOf = ({ profiles, policy, index }) => index.attribution(() => createProfileAttribution(profiles, policy));
+
+// Adds `files` (newest first) and HTML notes to a task's { notes, summary }; meta is its ledger entry.
+// Links stay inside the roots of the profile the notes belong to.
+const decorateTask = async (task, { meta, profile, ...viewer }) => {
+  const scoped = scopePolicy(viewer.policy, profile.name);
+  const context = { bases: [meta.workdir, meta.repo], policy: scoped, signer: viewer.signer };
+  const mentioned = collectMentions(profile.stateDir, [meta], scoped).byTask.get(meta.id);
+  const listed = await viewer.index.list();
+  const owner = ownerOf(viewer);
+  const key = taskKey(profile.name, meta.id);
+  const unique = new Map([...mentioned, ...listed.filter((f) => owner(f) === key)].map((f) => [f.real, f]));
+  return {
+    ...task,
+    files: [...unique.values()].sort((x, y) => y.mtimeMs - x.mtimeMs).slice(0, DRAWER_FILES_LIMIT).map((f) => fileRow(viewer.signer, f)),
+    notes: task.notes.map(([at, text]) => [at, linkifyText(text, context)]),
+    notesHtml: true,
+    summaryHtml: task.summary ? linkifyText(task.summary, context) : '',
+  };
 };
 
 const filesCss = `.fbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:16px 40px 0}
@@ -150,10 +145,11 @@ const filesViewHtml = (profiles) => {
 <p class="fnote" role="status" data-files-note>Loading\u2026</p><p class="fnote" data-no-files hidden>No files match.</p><div class="flist"></div></section>`;
 };
 
-const listFiles = ({ profiles, policy, index, signer }) => {
-  const attribute = createProfileAttribution(profiles, policy);
-  const files = index.list().slice(0, FILES_PAGE_LIMIT);
+const listFiles = async (viewer) => {
+  const { profiles, policy, signer } = viewer;
+  const files = (await viewer.index.list()).slice(0, FILES_PAGE_LIMIT);
+  const attribute = ownerOf(viewer);
   return { count: files.length, rows: files.map((f) => filesPageRow(fileRow(signer, f), attribute(f), fileProfileOf(f.real, policy), profiles)).join('') };
 };
 
-module.exports = { filesCss, filesScript, filesViewHtml, listFiles, createProfileAttribution, decorateItems };
+module.exports = { filesCss, filesScript, filesViewHtml, listFiles, createProfileAttribution, decorateTask };

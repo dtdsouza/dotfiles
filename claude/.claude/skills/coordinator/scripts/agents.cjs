@@ -9,12 +9,14 @@ const SHELLS = ['bash', 'zsh', 'sh'];
 const PANE_FORMAT =
   '#{pane_id}|#{window_id}|#{session_name}|#{pane_pid}|#{pane_current_command}|#{@agentctl-role}|#{@agentctl-profile}|#{@agentctl-task}|#{pane_tty}';
 
+const PS_TIMEOUT_MS = 3000;
+
 const readProcesses = () =>
-  execFileSync('ps', ['-eo', 'tty=,pid=,ppid=,pgid=,tpgid=,comm='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  execFileSync('ps', ['-eo', 'tty=,pid=,ppid=,pgid=,tpgid=,etimes=,comm='], { encoding: 'utf8', timeout: PS_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'ignore'] })
     .split('\n')
     .map((line) => line.trim().split(/\s+/))
-    .filter((fields) => fields.length >= 6)
-    .map(([tty, pid, ppid, pgid, tpgid, comm]) => ({ tty, pid, ppid, foreground: pgid === tpgid, comm }));
+    .filter((fields) => fields.length >= 7)
+    .map(([tty, pid, ppid, pgid, tpgid, elapsed, comm]) => ({ tty, pid, ppid, foreground: pgid === tpgid, elapsedSeconds: Number(elapsed), comm }));
 
 // Map<tty, [{ pid, comm }]> of foreground agents, leaving out an agent another agent started.
 const foregroundAgents = (processes = readProcesses()) => {
@@ -71,4 +73,4 @@ const agentPanes = () => {
   return oncePerPane(panes).map((pane) => observe(pane, readAgents));
 };
 
-module.exports = { AGENT_COMMANDS, foregroundAgents, agentOn, agentPanes };
+module.exports = { AGENT_COMMANDS, readProcesses, foregroundAgents, agentOn, agentPanes };

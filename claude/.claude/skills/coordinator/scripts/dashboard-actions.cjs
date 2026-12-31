@@ -162,9 +162,9 @@ const findTaskPane = (meta, panes, guarded, scope) => {
   return { pane };
 };
 
-const resolveTaskPane = (scope, id) => {
+// Only a read may pass a pane list it already has; an action always looks again.
+const resolveTaskPane = (scope, id, panes = listPanes()) => {
   validTaskId(id);
-  const panes = listPanes();
   const { pane, refusal } = findTaskPane(readLedger(scope.stateDir).find((m) => m.id === id), panes, protectedWindowIds(panes), scope);
   if (refusal) throw new ActionError(`Task ${id} ${refusal}.`);
   return pane;
@@ -190,19 +190,19 @@ const capturePeek = (pane) => {
 // What the chat needs to know about a pane: which agent process it runs and whether a dialog hides its prompt.
 const paneState = (pane) => ({ agentPid: pane.agentPid, command: pane.command, dialog: HARNESS_COMMANDS.includes(pane.command) && hasDialog(capturePane(pane.id)) });
 
-const chatCoordinator = (scope = {}) => paneState(resolveCoordinator(listPanes(), scope));
+const chatCoordinator = (scope = {}, panes = listPanes()) => paneState(resolveCoordinator(panes, scope));
 
-const chatTask = (scope, id) => {
+const chatTask = (scope, id, panes = listPanes()) => {
   validTaskId(id);
   const meta = readLedger(scope.stateDir).find((m) => m.id === id);
   if (!meta) throw new ActionError(`Task ${id} is not in the ledger.`);
-  const { pane } = ownTab(meta, listPanes(), scope);
+  const { pane } = ownTab(meta, panes, scope);
   return { meta, pane: pane ? paneState(pane) : null };
 };
 
-const peekTask = async (scope, id) => capturePeek(resolveTaskPane(scope, id));
+const peekTask = async (scope, id, panes) => capturePeek(resolveTaskPane(scope, id, panes));
 
-const peekCoordinator = async (scope = {}) => capturePeek(resolveCoordinator(listPanes(), scope));
+const peekCoordinator = async (scope = {}, panes = listPanes()) => capturePeek(resolveCoordinator(panes, scope));
 
 const replyToTask = async (scope, id, text) => {
   const clean = sanitizeMessage(text);
@@ -210,14 +210,14 @@ const replyToTask = async (scope, id, text) => {
   return { message: `Sent to ${id}.`, task: id, text: clean };
 };
 
-const replyableTaskIds = (scope, panes = listPanes()) => {
+const replyableTaskIds = (scope, panes = listPanes(), metas = readLedger(scope.stateDir)) => {
   const guarded = protectedWindowIds(panes);
-  return new Set(readLedger(scope.stateDir).filter((m) => m.id && findTaskPane(m, panes, guarded, scope).pane).map((m) => m.id));
+  return new Set(metas.filter((m) => m.id && findTaskPane(m, panes, guarded, scope).pane).map((m) => m.id));
 };
 
-const closableTaskIds = (scope, panes = listPanes()) => {
+const closableTaskIds = (scope, panes = listPanes(), metas = readLedger(scope.stateDir)) => {
   const guarded = protectedWindowIds(panes);
-  return new Set(readLedger(scope.stateDir).filter((m) => m.id && closeTarget(m, panes, guarded, scope).pane).map((m) => m.id));
+  return new Set(metas.filter((m) => m.id && closeTarget(m, panes, guarded, scope).pane).map((m) => m.id));
 };
 
 // The match is redone right before the kill, from a fresh pane list.

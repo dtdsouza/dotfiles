@@ -47,42 +47,42 @@ const buildWorld = ({ twismNote = '', personalNote = '', globalRoots = '' } = {}
   ];
   const policy = loadFilePolicy(globalRoots ? { [ROOTS_ENV]: globalRoots.replace(/HOME/g, home) } : {}, home, profiles);
   const index = createArtifactIndex(policy);
-  const owners = () => new Map(index.list().map((f) => [f.real, createProfileAttribution(profiles, policy)(f)]));
+  const owners = async () => new Map((await index.list()).map((f) => [f.real, createProfileAttribution(profiles, policy)(f)]));
   return { home, twismFile, personalFile, profiles, policy, index, owners, cleanup: () => fs.rmSync(home, { recursive: true, force: true }) };
 };
 
 describe('attribution stays inside the note profile roots', () => {
-  test('a Personal note naming a Twism report leaves it with its Twism task', () => {
+  test('a Personal note naming a Twism report leaves it with its Twism task', async () => {
     const world = buildWorld({ personalNote: 'see TWISM_FILE' });
     try {
-      assert.equal(world.owners().get(world.twismFile), 'twism-task');
+      assert.equal((await world.owners()).get(world.twismFile), 'twism-task');
     } finally {
       world.cleanup();
     }
   });
 
-  test('a Twism note naming a Personal artifact leaves it with its Personal task', () => {
+  test('a Twism note naming a Personal artifact leaves it with its Personal task', async () => {
     const world = buildWorld({ twismNote: 'report at PERSONAL_FILE' });
     try {
-      assert.equal(world.owners().get(world.personalFile), 'personal/codex-task');
+      assert.equal((await world.owners()).get(world.personalFile), 'personal/codex-task');
     } finally {
       world.cleanup();
     }
   });
 
-  test('with an explicit global root covering both, each file still belongs to one profile', () => {
+  test('with an explicit global root covering both, each file still belongs to one profile', async () => {
     const world = buildWorld({ twismNote: 'PERSONAL_FILE', personalNote: 'TWISM_FILE', globalRoots: 'HOME/workspace/**/.claude/tmp/**' });
     try {
       assert.equal(fileProfileOf(world.twismFile, world.policy), 'twism');
       assert.equal(fileProfileOf(world.personalFile, world.policy), 'personal');
-      assert.equal(world.owners().get(world.twismFile), 'twism-task');
-      assert.equal(world.owners().get(world.personalFile), 'personal/codex-task');
+      assert.equal((await world.owners()).get(world.twismFile), 'twism-task');
+      assert.equal((await world.owners()).get(world.personalFile), 'personal/codex-task');
     } finally {
       world.cleanup();
     }
   });
 
-  test('a profile without its own roots claims nothing', () => {
+  test('a profile without its own roots claims nothing', async () => {
     const world = buildWorld();
     try {
       const other = { name: 'other', label: 'Other', stateDir: path.join(world.home, 'other-state'), session: 'other', harness: 'codex' };
@@ -90,7 +90,7 @@ describe('attribution stays inside the note profile roots', () => {
       const profiles = [...world.profiles, other];
       const policy = loadFilePolicy({}, world.home, profiles);
       const attribute = createProfileAttribution(profiles, policy);
-      const twism = createArtifactIndex(policy).list().find((f) => f.real === world.twismFile);
+      const twism = (await createArtifactIndex(policy).list()).find((f) => f.real === world.twismFile);
       assert.equal(attribute(twism), 'twism-task');
     } finally {
       world.cleanup();

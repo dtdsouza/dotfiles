@@ -15,9 +15,9 @@ const KEY = 'k'.repeat(43);
 let env;
 
 // http.request() normalises some bad targets, so the request line is written by hand.
-const rawGet = (target) =>
+const rawGet = (target, token = '') =>
   new Promise((resolve, reject) => {
-    const socket = net.connect(env.port, '127.0.0.1', () => socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${env.port}\r\nCookie: ${COOKIE}=${KEY}\r\nConnection: close\r\n\r\n`));
+    const socket = net.connect(env.port, '127.0.0.1', () => socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1:${env.port}\r\nCookie: ${COOKIE}=${KEY}\r\nX-Dashboard-Token: ${token}\r\nConnection: close\r\n\r\n`));
     socket.setTimeout(3000, () => socket.destroy(new Error('no answer')));
     let data = '';
     socket.on('data', (c) => (data += c));
@@ -44,10 +44,11 @@ test('a target that is not a URL gets a 400, and the next request works', async 
 });
 
 test('a read that throws gets a 500 without details, and the next request works', async () => {
+  const token = (await rawGet('/')).body.match(/const CSRF = "([^"]+)"/)[1];
   const tasks = path.join(env.stateDir, 'tasks');
   fs.rmSync(tasks, { recursive: true });
   fs.writeFileSync(tasks, 'not a folder');
-  const broken = await rawGet('/');
+  const broken = await rawGet('/api/task?id=a', token);
   fs.rmSync(tasks);
   assert.equal(broken.status, 500);
   assert.ok(!broken.body.includes(env.stateDir));
