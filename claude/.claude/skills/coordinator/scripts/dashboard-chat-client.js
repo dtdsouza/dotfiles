@@ -204,6 +204,7 @@ window.dashboardRefresh = async () => {
     const next = await getJson('/api/board?' + Object.entries(versions).map(([part, version]) => part + '=' + encodeURIComponent(version)).join('&'));
     document.querySelector('[data-snapshot]').textContent = new Date().toLocaleTimeString('en-GB', { hour12: false });
     takeBoard(next);
+    paintSilent(next.silent);
     noteBoard(Boolean(next.stale));
   } catch (_) {
     // The banner shows a lost server; any other failure is tried again in a few seconds.

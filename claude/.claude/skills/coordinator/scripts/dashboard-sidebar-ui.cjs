@@ -9,6 +9,7 @@ const { byRecency, groupTasks, subgroupsOf } = require('./groups.cjs');
 const { reviewCardId } = require('./dashboard-reviews.cjs');
 const { draftCardId } = require('./loops-drafts.cjs');
 const { themeButtonHtml } = require('./dashboard-theme.cjs');
+const { silentButtonHtml, silentCss } = require('./dashboard-silent-ui.cjs');
 const { esc } = require('./dashboard-html.cjs');
 
 const SIDE_MIN = 220;
@@ -78,8 +79,8 @@ const sidebarListHtml = ({ items, profiles, reviews = [], drafts = [], warnings 
     + '<p class="snone" data-nothing hidden>Nothing found.</p>';
 };
 
-const sidebarHtml = ({ list, navHtml, loopsHtml }) =>
-  `<nav class="side" aria-label="Main"><div class="shead"><b>Agents</b>${themeButtonHtml}</div>`
+const sidebarHtml = ({ list, navHtml, loopsHtml, silent = false }) =>
+  `<nav class="side" aria-label="Main"><div class="shead"><b>Agents</b>${silentButtonHtml(silent)}${themeButtonHtml}</div>`
   + '<div class="ssearch"><input type="search" data-side-search placeholder="Search agents, tickets, goals" aria-label="Search agents"></div>'
   + `<div class="snav">${navHtml}</div><div class="sscroll"><div data-live-list>${list}</div>${loopsHtml}</div></nav>`
   + `<div class="grip" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize the sidebar" aria-valuemin="${SIDE_MIN}" aria-valuemax="${SIDE_MAX}" aria-valuenow="${SIDE_DEFAULT}" title="Drag to resize, double-click to reset"></div>`;
@@ -119,6 +120,6 @@ const sidebarCss = `
 .nb{min-width:19px;height:19px;padding:0 5px;border-radius:99px;background:#2f5bff;color:#fff;font:600 11px/19px var(--body);text-align:center;flex:none}
 @media (max-width:640px){.shell{height:auto;overflow:visible}.shell>.main{overflow:visible;height:auto}.grip{display:none}.side{width:100%;height:auto;min-height:100vh;container-type:inline-size}.sscroll{overflow:visible}.snav{display:none}.arow{min-height:48px}.grp>summary,.sub>summary{min-height:44px}.olds>summary{min-height:36px;padding-top:9px}.ssearch input{font-size:16px;min-height:44px}
 body:not([data-view=home]) .side{display:none}body[data-view=home] .main{display:none}}
-`;
+${silentCss}`;
 
 module.exports = { sidebarHtml, sidebarScript, sidebarListHtml, sidebarCss };

@@ -168,8 +168,9 @@ test('the page is compressed when the browser accepts it, with its own protectio
 
 test('GET /api/board sends almost nothing when nothing changed, and is compressed otherwise', async () => {
   const { versions } = (await get('/api/board')).json();
-  const { times, ...again } = (await get(`/api/board?${new URLSearchParams(versions)}`)).json();
+  const { times, silent, ...again } = (await get(`/api/board?${new URLSearchParams(versions)}`)).json();
   assert.deepEqual(again, { ok: true, versions });
+  assert.equal(typeof silent, 'boolean');
   assert.deepEqual(Object.keys(times), ['map-pins']);
   const partly = (await get(`/api/board?${new URLSearchParams({ ...versions, sidebar: 'old' })}`)).json();
   assert.deepEqual(['sidebar' in partly, 'board' in partly, 'items' in partly], [true, false, false]);
