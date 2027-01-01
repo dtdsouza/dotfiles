@@ -66,6 +66,12 @@ describe('refreshing an open page', () => {
     assert.equal(p.run("Object.keys(ITEMS).join() + ITEMS.a.updated"), 'a42');
   });
 
+  test('silent mode switched on another screen shows here too', async () => {
+    const p = openPage(render([item('a')], options()), { respond: answers([{ silent: true }]) });
+    await p.run('dashboardRefresh()');
+    assert.equal(p.document.querySelector('[data-silent-toggle]').getAttribute('aria-checked'), 'true');
+  });
+
   test('an open chat whose task left the ledger says so instead of failing', async () => {
     const p = openPage(render([item('a')], options()), { hash: '#chat/a', respond: answers([{ versions: { sidebar: 's', board: 'b', items: 'i' }, items: {}, keys: [] }]) });
     await p.run('dashboardRefresh()');

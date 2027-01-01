@@ -25,6 +25,7 @@ const { DAY_MS, attachmentNote, createUploads, sweepUploads } = require('./dashb
 const { claudeDirOf, findTranscript, readConversation } = require('./transcripts.cjs');
 const { loadLoops } = require('./loops-registry.cjs');
 const { createLoopsApi } = require('./loops-api.cjs');
+const { createSilentMode } = require('./silent-mode.cjs');
 
 const HOST = '127.0.0.1';
 const COOKIE = 'agentctl_dashboard';
@@ -210,6 +211,11 @@ const ROUTES = {
   },
   '/api/tabs/close-done': (context, body) => actions.closeAllDoneTabs(taskScope(context, profileOf(context, body.profile))),
   '/api/reviews/approve': (context, body) => approveReview(body, context.reviews),
+  '/api/silent': (context, body) => {
+    if (typeof body.on !== 'boolean') throw new actions.ActionError('Say on or off.');
+    context.silent.set(body.on);
+    return body.on ? 'Silent mode is on: no sound until you turn it off' : 'Sound alerts are back on';
+  },
   '/api/loops/action': (context, body) => loopsOf(context).loopAction(body, context),
   '/api/loops/config': (context, body) => loopsOf(context).loopConfig(body, context),
   '/api/loops/decide': (context, body) => loopsOf(context).loopDecide(body, context),
@@ -355,7 +361,7 @@ const readModel = (context, panes) => {
 
 const readBoard = (context) => {
   const { options } = context.shared.model();
-  return { ...changedParts(options.parts, Object.fromEntries(context.url.searchParams)), ...(context.shared.isStale() ? { stale: true } : {}) };
+  return { ...changedParts(options.parts, Object.fromEntries(context.url.searchParams)), silent: context.silent.isOn(), ...(context.shared.isStale() ? { stale: true } : {}) };
 };
 
 // What readers may share for a moment. An action never looks here: it asks tmux again itself, and
@@ -472,7 +478,7 @@ const handlePage = (req, res, context) => {
   if (!safeEqual(readCookie(req.headers.cookie, COOKIE), context.key)) return send(res, 401, LOCKED_PAGE);
   const nonce = crypto.randomBytes(16).toString('base64');
   const { items, options } = context.shared.model();
-  const html = render(items, { ...options, served: { ...options.served, remote: context.via === 'tailnet', csrf: context.csrf, nonce } });
+  const html = render(items, { ...options, served: { ...options.served, remote: context.via === 'tailnet', silent: context.silent.isOn(), csrf: context.csrf, nonce } });
   return sendPacked(req, res, html, { 'Content-Security-Policy': pageCsp(nonce) });
 };
 
@@ -490,12 +496,12 @@ const createFileViewer = (policy) => (policy ? { policy, signer: createSigner(),
 // tailnet = { host, logins } admits requests proxied by `tailscale serve`; null keeps it local-only.
 // reviews = { file, command }: the autoloop's pending.json and how to run its decide.py (tests pass a fake).
 // loops: createLoopsApi() over the manifests loaded at start; null hides the Loops area.
-const createDashboardServer = ({ stateDir, profiles = null, key, tailnet = null, auditFile = defaultAuditFile(), files = null, reviews = { file: reviewsFile(), command: ['python3', DEFAULT_DECIDE] }, loops = null, shareMs = {} }) => {
+const createDashboardServer = ({ stateDir, profiles = null, key, tailnet = null, auditFile = defaultAuditFile(), files = null, reviews = { file: reviewsFile(), command: ['python3', DEFAULT_DECIDE] }, loops = null, silent = createSilentMode(), shareMs = {} }) => {
   const knownProfiles = profiles || [{ name: PRIMARY_PROFILE, label: 'Twism', stateDir, session: '', harness: 'claude' }];
   const csrf = crypto.randomBytes(32).toString('base64url');
   const allowAction = createRateLimiter(RATE_MAX_ACTIONS);
   const allowPeek = createRateLimiter(RATE_MAX_PEEKS);
-  const settings = { stateDir, profiles: knownProfiles, key, csrf, allowAction, allowPeek, auditFile, files, reviews, loops, uploads: createUploads() };
+  const settings = { stateDir, profiles: knownProfiles, key, csrf, allowAction, allowPeek, auditFile, files, reviews, loops, silent, uploads: createUploads() };
   const base = { ...settings, shared: createSharedReads(settings, shareMs) };
   const handleRequest = async (req, res) => {
     const port = server.address().port;
@@ -554,7 +560,9 @@ const main = () => {
   registry.errors.forEach((e) => console.error(`[dashboard] loop manifest skipped: ${e}`));
   const auditFile = defaultAuditFile();
   const loops = registry.loops.length ? createLoopsApi({ loops: registry.loops, auditFile, appendAudit }) : null;
-  const server = createDashboardServer({ stateDir, profiles, key, tailnet, auditFile, files: createFileViewer(policy), loops });
+  const silent = createSilentMode();
+  const server = createDashboardServer({ stateDir, profiles, key, tailnet, auditFile, files: createFileViewer(policy), loops, silent });
+  silent.reapply();
   const regenerate = () => {
     try {
       writePage(stateDir, out);

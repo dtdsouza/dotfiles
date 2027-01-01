@@ -14,6 +14,8 @@ delete process.env.TMUX_PANE;
 const actions = require('./dashboard-actions.cjs');
 const { COOKIE, MAX_BODY_BYTES, createDashboardServer, loadOrCreateKey } = require('./dashboard-server.cjs');
 
+const { createSilentMode } = require('./silent-mode.cjs');
+
 const KEY = 'k'.repeat(43);
 const tmux = (...args) => execFileSync('tmux', ['-L', SOCKET, ...args], { encoding: 'utf8' }).trim();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -102,9 +104,10 @@ before(async () => {
 
   // Without its own audit file the server would append these test messages to the user's real log.
   const auditFile = path.join(scratch, 'audit.jsonl');
-  const server = createDashboardServer({ stateDir, key: KEY, auditFile, reviews: { file: reviewsFile, command: ['bash', fakeDecide] } });
+  const silentFile = path.join(scratch, 'silent');
+  const server = createDashboardServer({ stateDir, key: KEY, auditFile, silent: createSilentMode(silentFile), reviews: { file: reviewsFile, command: ['bash', fakeDecide] } });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  env = { server, port: server.address().port, stateDir, typed, coordinator, dashboard, done, working, doneToo, reused, decideCalls, reviewDir, auditFile };
+  env = { server, port: server.address().port, stateDir, typed, coordinator, dashboard, done, working, doneToo, reused, decideCalls, reviewDir, auditFile, silentFile };
   const page = await request({ headers: { Host: `127.0.0.1:${env.port}`, Cookie: `${COOKIE}=${KEY}` } });
   env.csrf = page.body.match(/const CSRF = "([^"]+)"/)[1];
   env.page = page;
@@ -116,6 +119,27 @@ after(() => {
     tmux('kill-server');
   } catch {}
   fs.rmSync(path.join(process.env.TMUX_TMPDIR || '/tmp', `tmux-${process.getuid()}`, SOCKET), { force: true });
+});
+
+describe('silent mode', () => {
+  const board = async () => (await request({ urlPath: '/api/board', headers: goodHeaders() })).json().silent;
+  const button = async () => (await request({ headers: { Host: `127.0.0.1:${env.port}`, Cookie: `${COOKIE}=${KEY}` } })).body.match(/<button[^>]*data-silent-toggle[^>]*>/)[0];
+
+  test('the switch turns it on and off, and every open page hears about it', async () => {
+    assert.equal(await board(), false);
+    assert.match(await button(), /aria-checked="false"/);
+    assert.equal((await post('/api/silent', { on: true })).status, 200);
+    assert.equal(await board(), true);
+    assert.match(await button(), /aria-checked="true"/);
+    assert.equal((await post('/api/silent', { on: false })).status, 200);
+    assert.equal(await board(), false);
+  });
+
+  test('refuses anything but on or off, and a request without the token', async () => {
+    assert.equal((await post('/api/silent', { on: 'yes' })).status, 409);
+    assert.equal((await post('/api/silent', { on: true }, goodHeaders({ 'X-Dashboard-Token': 'x' }))).status, 403);
+    assert.equal(fs.existsSync(env.silentFile), false);
+  });
 });
 
 describe('page access', () => {

@@ -21,6 +21,7 @@ const { sideNavHtml, sideLoopsHtml, tabBarHtml, shellCss, shellScript } = requir
 const { loopsCss, loopsScript } = require('./dashboard-loops-ui.cjs');
 const { draftCardHtml, draftsCss } = require('./loops-drafts.cjs');
 
+const { silentScript } = require('./dashboard-silent-ui.cjs');
 const { themed, themeHeadScript, themeButtonHtml, themeButtonCss, themeScript } = require('./dashboard-theme.cjs');
 
 const PAGE_LIB = fs.readFileSync(path.join(__dirname, 'dashboard-page-lib.js'), 'utf8');
@@ -651,12 +652,12 @@ ${faviconLink(items)}
 <link href="https://api.fontshare.com/v2/css?f[]=clash-display@600&display=swap" rel="stylesheet">
 <style>${css}${ui.actionsCss}${spriteCss}${reviewsCss}${jiraCss}${served ? reviewDrawerCss + shellCss + loopsCss + draftsCss + sidebarCss + chatCss : ''}${served && served.files ? filesCss : ''}</style>
 <script${nonce}>${themeHeadScript};document.documentElement.style.setProperty('--shimmer-delay', -(Date.now() % ${SHIMMER_MS}) + 'ms');</script></head><body${served ? ` class="served${served.remote ? ' remote' : ''}"` : ''}>
-${shell ? `<div class="shell">${sidebarHtml({ list: parts.sidebar, navHtml: sideNavHtml({ files: Boolean(served.files) }), loopsHtml: sideLoopsHtml(loops) })}<div class="main"><section class="chatview"></section><div class="boardarea" hidden>` : ''}
+${shell ? `<div class="shell">${sidebarHtml({ list: parts.sidebar, navHtml: sideNavHtml({ files: Boolean(served.files) }), loopsHtml: sideLoopsHtml(loops), silent: served.silent })}<div class="main"><section class="chatview"></section><div class="boardarea" hidden>` : ''}
 <div class="topbar"><div class="brand"><h1>${shell ? 'Board' : 'Agents'}</h1><span class="pill">coordinator ledger + tmux</span></div><div class="right">${actions}<div class="meta">snapshot <span data-snapshot>${generatedAt}</span> · ${shell ? 'updates' : 'reloads'} every ${reloadNote}</div>${shell ? '' : themeButtonHtml}<a class="btn" id="refresh" href="${refreshHref}">↻ Refresh</a></div></div>
 ${spriteDefsHtml(shell ? Object.keys(SPRITES) : items.map((a) => spriteKind({ status: a.status, live: a.win !== '-' })))}
 ${shell ? `<div class="boardbody">${board}</div></div><section class="loopview" hidden></section>${served.files ? filesViewHtml(profiles) : ''}</div></div>${tabBarHtml({ loops, files: Boolean(served.files) })}` : board}
 <div class="scrim"></div><aside class="drawer" role="dialog" aria-label="Details" inert></aside>${served ? ui.servedNoticesHtml : ''}
-<script${nonce}>${PAGE_LIB}${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? `const VERSIONS = ${JSON.stringify(parts.versions)};` + ui.actionsClientScript(served.csrf) + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
+<script${nonce}>${PAGE_LIB}${clientScript(items, generatedAt, profiles.length || !shell ? profiles : [{ name: PRIMARY_PROFILE, label: 'Twism' }], served)}${themeScript}${served ? `const VERSIONS = ${JSON.stringify(parts.versions)};` + ui.actionsClientScript(served.csrf) + silentScript + reviewDrawerScript + loopsScript + chatScript + (served.files ? filesScript : '') + shellScript : ''}</script></body></html>`;
 };
 
 const writePage = (stateDir, out, options = {}) => {
